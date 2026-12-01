@@ -1,0 +1,67 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The USB device: descriptors, one full-speed configuration, every class instance the build enables.
+ * Adapted from Zephyr's samples/subsys/usb/common/sample_usbd_init.c (Copyright (c) 2023 Nordic Semiconductor ASA,
+ * Apache-2.0).
+ */
+
+#include <zephyr/device.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/usb/usbd.h>
+
+#include "usb_device.h"
+
+LOG_MODULE_REGISTER(usb_device, LOG_LEVEL_INF);
+
+/*
+ * 0x1209/0x0001 is a pid.codes test ID: fine for a prototype on a desk, never for anything distributed. A device that
+ * ships needs an ID of its own.
+ */
+#define USB_VID 0x1209
+#define USB_PID 0x0001
+
+USBD_DEVICE_DEFINE(syndactyl_usbd, DEVICE_DT_GET(DT_NODELABEL(zephyr_udc0)), USB_VID, USB_PID);
+
+USBD_DESC_LANG_DEFINE(desc_lang);
+USBD_DESC_MANUFACTURER_DEFINE(desc_mfr, "syndactyl");
+USBD_DESC_PRODUCT_DEFINE(desc_product, "syndactyl tethered prototype");
+USBD_DESC_CONFIG_DEFINE(desc_fs_config, "Full-Speed Configuration");
+
+/* Bus-powered, no remote wakeup, 100 mA. */
+USBD_CONFIGURATION_DEFINE(fs_config, 0, 50, &desc_fs_config);
+
+int syndactyl_usb_enable(void)
+{
+	int err;
+
+	err = usbd_add_descriptor(&syndactyl_usbd, &desc_lang);
+	if (!err) {
+		err = usbd_add_descriptor(&syndactyl_usbd, &desc_mfr);
+	}
+	if (!err) {
+		err = usbd_add_descriptor(&syndactyl_usbd, &desc_product);
+	}
+	if (!err) {
+		err = usbd_add_configuration(&syndactyl_usbd, USBD_SPEED_FS, &fs_config);
+	}
+	if (!err) {
+		err = usbd_register_all_classes(&syndactyl_usbd, USBD_SPEED_FS, 1, NULL);
+	}
+	if (err) {
+		LOG_ERR("USB device setup failed (%d)", err);
+		return err;
+	}
+
+	/* Several classes, each with an Interface Association Descriptor: say so in the device descriptor. */
+	usbd_device_set_code_triple(&syndactyl_usbd, USBD_SPEED_FS, USB_BCC_MISCELLANEOUS, 0x02, 0x01);
+
+	err = usbd_init(&syndactyl_usbd);
+	if (!err) {
+		err = usbd_enable(&syndactyl_usbd);
+	}
+	if (err) {
+		LOG_ERR("USB device enable failed (%d)", err);
+	}
+	return err;
+}
