@@ -1,3 +1,8 @@
+/*
+ * Copyright (c) 2026 The syndactyl authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 #ifndef SYNDACTYL_USB_DEVICE_H_
 #define SYNDACTYL_USB_DEVICE_H_
 

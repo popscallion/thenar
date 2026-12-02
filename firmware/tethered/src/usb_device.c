@@ -1,4 +1,5 @@
 /*
+ * Copyright (c) 2026 The syndactyl authors
  * SPDX-License-Identifier: Apache-2.0
  *
  * The USB device: descriptors, one full-speed configuration, every class instance the build enables.
@@ -10,6 +11,7 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/usb/usbd.h>
 
+#include "uf2_bootloader.h"
 #include "usb_device.h"
 
 LOG_MODULE_REGISTER(usb_device, LOG_LEVEL_INF);
@@ -30,6 +32,13 @@ USBD_DESC_CONFIG_DEFINE(desc_fs_config, "Full-Speed Configuration");
 
 /* Bus-powered, no remote wakeup, 100 mA. */
 USBD_CONFIGURATION_DEFINE(fs_config, 0, 50, &desc_fs_config);
+
+static void usb_message(struct usbd_context *const ctx, const struct usbd_msg *const msg)
+{
+	ARG_UNUSED(ctx);
+
+	uf2_bootloader_on_usb_msg(msg);
+}
 
 int syndactyl_usb_enable(void)
 {
@@ -56,7 +65,10 @@ int syndactyl_usb_enable(void)
 	/* Several classes, each with an Interface Association Descriptor: say so in the device descriptor. */
 	usbd_device_set_code_triple(&syndactyl_usbd, USBD_SPEED_FS, USB_BCC_MISCELLANEOUS, 0x02, 0x01);
 
-	err = usbd_init(&syndactyl_usbd);
+	err = usbd_msg_register_cb(&syndactyl_usbd, usb_message);
+	if (!err) {
+		err = usbd_init(&syndactyl_usbd);
+	}
 	if (!err) {
 		err = usbd_enable(&syndactyl_usbd);
 	}
