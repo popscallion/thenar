@@ -1,0 +1,53 @@
+/*
+ * Copyright (c) 2026 The syndactyl authors
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * A USB Audio Class 2 microphone (mono, 16 kHz, 16-bit) and a HID keyboard (see ../common/src/keyboard.c).
+ */
+
+#include <zephyr/dt-bindings/usb/audio.h>
+
+/ {
+	uac2_mic: usb_audio2 {
+		compatible = "zephyr,uac2";
+		status = "okay";
+		full-speed;
+		audio-function = <AUDIO_FUNCTION_MICROPHONE>;
+
+		mic_clock: clock {
+			compatible = "zephyr,uac2-clock-source";
+			clock-type = "internal-fixed";
+			frequency-control = "read-only";
+			sampling-frequencies = <16000>;
+		};
+
+		mic_input: microphone {
+			compatible = "zephyr,uac2-input-terminal";
+			clock-source = <&mic_clock>;
+			terminal-type = <INPUT_TERMINAL_MICROPHONE>;
+			front-left;
+		};
+
+		mic_to_usb: usb_streaming {
+			compatible = "zephyr,uac2-output-terminal";
+			data-source = <&mic_input>;
+			clock-source = <&mic_clock>;
+			terminal-type = <USB_TERMINAL_STREAMING>;
+		};
+
+		mic_stream: in_interface {
+			compatible = "zephyr,uac2-audio-streaming";
+			linked-terminal = <&mic_to_usb>;
+			subslot-size = <2>;
+			bit-resolution = <16>;
+		};
+	};
+
+	hid_keyboard: hid_keyboard {
+		compatible = "zephyr,hid-device";
+		label = "syndactyl keyboard";
+		protocol-code = "keyboard";
+		in-report-size = <8>;
+		in-polling-period-us = <1000>;
+	};
+};

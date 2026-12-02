@@ -2,7 +2,8 @@
  * Copyright (c) 2026 The syndactyl authors
  * SPDX-License-Identifier: Apache-2.0
  *
- * The USB device: descriptors, one full-speed configuration, every class instance the build enables.
+ * The USB device shared by every syndactyl app: descriptors, one full-speed configuration, every class instance the
+ * build enables.
  * Adapted from Zephyr's samples/subsys/usb/common/sample_usbd_init.c (Copyright (c) 2023 Nordic Semiconductor ASA,
  * Apache-2.0).
  */
@@ -27,7 +28,11 @@ USBD_DEVICE_DEFINE(syndactyl_usbd, DEVICE_DT_GET(DT_NODELABEL(zephyr_udc0)), USB
 
 USBD_DESC_LANG_DEFINE(desc_lang);
 USBD_DESC_MANUFACTURER_DEFINE(desc_mfr, "syndactyl");
-USBD_DESC_PRODUCT_DEFINE(desc_product, "syndactyl tethered prototype");
+/* Each app names itself: its CMakeLists.txt defines SYNDACTYL_USB_PRODUCT. */
+#ifndef SYNDACTYL_USB_PRODUCT
+#error "define SYNDACTYL_USB_PRODUCT, the USB product name, in the app's CMakeLists.txt"
+#endif
+USBD_DESC_PRODUCT_DEFINE(desc_product, SYNDACTYL_USB_PRODUCT);
 USBD_DESC_CONFIG_DEFINE(desc_fs_config, "Full-Speed Configuration");
 
 /* Bus-powered, no remote wakeup, 100 mA. */
