@@ -1,0 +1,290 @@
+/*
+ * Copyright (c) 2026 The syndactyl authors
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Receiver stand-in on an ESP32-C6, for testing the radio side until a board with a USB device controller is at hand.
+ * The C6's USB port is fixed as a serial port, so it cannot be a USB microphone or keyboard. Instead:
+ *   - the key: the board is also a Bluetooth LE keyboard the computer pairs with, and F18 goes down for each clip;
+ *   - the audio: each clip goes out of the USB serial port as text lines, and a helper on the computer (host/) decodes
+ *     them and plays them into a virtual audio device that the dictation app listens to.
+ * Two centrals at once: the watch, on the watch link (../common/src/watch_link.c), and the computer, on the keyboard.
+ *
+ * Console commands, one a line on the same serial port: "key tap [ms]", "key down", "key up", "tail [ms]", "stats",
+ * "unpair" (forget every bonded computer). Answers come back as "SYN SAY ..." lines.
+ */
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <zephyr/bluetooth/bluetooth.h>
+#include <zephyr/bluetooth/conn.h>
+#include <zephyr/bluetooth/gatt.h>
+#include <zephyr/bluetooth/uuid.h>
+#include <zephyr/device.h>
+#include <zephyr/drivers/uart.h>
+#include <zephyr/kernel.h>
+#include <zephyr/settings/settings.h>
+
+#include "hog.h"
+#include "serial_out.h"
+#include "watch_link.h"
+
+#define COMMAND_STACK 2048
+#define COMMAND_PRIO  7
+#define COMMAND_MAX   64
+
+static const struct device *const port = DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
+static atomic_t connections;
+
+static void start_advertising(struct k_work *work);
+static K_WORK_DEFINE(advertise_work, start_advertising);
+
+/* Flags, keyboard appearance (0x03C1), the HID service and the watch link: 29 of 31 bytes. */
+static const struct bt_data ad[] = {
+	BT_DATA_BYTES(BT_DATA_FLAGS, (BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR)),
+	BT_DATA_BYTES(BT_DATA_GAP_APPEARANCE, 0xC1, 0x03),
+	BT_DATA_BYTES(BT_DATA_UUID16_ALL, BT_UUID_16_ENCODE(BT_UUID_HIDS_VAL)),
+	BT_DATA_BYTES(BT_DATA_UUID128_ALL, WATCH_LINK_UUID(1)),
+};
+
+static const struct bt_data sd[] = {
+	BT_DATA(BT_DATA_NAME_COMPLETE, CONFIG_BT_DEVICE_NAME, sizeof(CONFIG_BT_DEVICE_NAME) - 1),
+};
+
+/* --- The sink: Bluetooth keyboard and serial port. ---------------------------------------------------------------- */
+
+static void sink_clip_start(uint32_t clip_id)
+{
+	serial_out_line("START %u %u", clip_id, WATCH_LINK_SAMPLE_RATE_HZ);
+}
+
+static void sink_audio(uint32_t clip_id, const uint8_t *payload, size_t len, const int16_t *pcm, size_t samples)
+{
+	ARG_UNUSED(pcm);
+	ARG_UNUSED(samples);
+	serial_out_audio(clip_id, payload, len);
+}
+
+static void sink_gap(uint32_t clip_id, size_t samples)
+{
+	serial_out_line("GAP %u %u", clip_id, (unsigned int)samples);
+}
+
+static void sink_clip_end(uint32_t clip_id)
+{
+	serial_out_line("STOP %u", clip_id);
+}
+
+static int sink_key(bool down)
+{
+	int err = hog_key(KEY_F18, down);
+
+	if (err) {
+		serial_out_line("SAY key %s not sent (%d): is a computer paired and connected?", down ? "down" : "up", err);
+	}
+	return err;
+}
+
+static const struct watch_link_sink serial_sink = {
+	.clip_start = sink_clip_start,
+	.audio = sink_audio,
+	.gap = sink_gap,
+	.clip_end = sink_clip_end,
+	.pending = serial_out_pending,
+	.flush = serial_out_flush,
+	.key = sink_key,
+};
+
+/* --- Connections and advertising. -------------------------------------------------------------------------------- */
+
+static void on_connected(struct bt_conn *conn, uint8_t err)
+{
+	char addr[BT_ADDR_LE_STR_LEN];
+
+	if (err) {
+		serial_out_line("SAY connection failed (0x%02x)", err);
+		return;
+	}
+	bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
+	serial_out_line("SAY connected %s (%ld of %d)", addr, atomic_inc(&connections) + 1, CONFIG_BT_MAX_CONN);
+	/* Advertising stops on a connection: keep advertising while there is room for the other central. */
+	k_work_submit(&advertise_work);
+}
+
+static void on_disconnected(struct bt_conn *conn, uint8_t reason)
+{
+	char addr[BT_ADDR_LE_STR_LEN];
+
+	bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
+	serial_out_line("SAY disconnected %s (0x%02x)%s", addr, reason, watch_link_is_watch(conn) ? ", the watch" : "");
+	watch_link_disconnected(conn);
+	atomic_dec(&connections);
+}
+
+static void on_security_changed(struct bt_conn *conn, bt_security_t level, enum bt_security_err err)
+{
+	ARG_UNUSED(conn);
+
+	if (err) {
+		serial_out_line("SAY pairing failed (%d)", err);
+	} else {
+		serial_out_line("SAY link encrypted, level %d", level);
+	}
+}
+
+static void on_recycled(void)
+{
+	k_work_submit(&advertise_work);
+}
+
+BT_CONN_CB_DEFINE(conn_callbacks) = {
+	.connected = on_connected,
+	.disconnected = on_disconnected,
+	.security_changed = on_security_changed,
+	.recycled = on_recycled,
+};
+
+static void on_pairing_complete(struct bt_conn *conn, bool bonded)
+{
+	ARG_UNUSED(conn);
+	serial_out_line("SAY paired%s", bonded ? ", bonded" : "");
+}
+
+static void on_pairing_failed(struct bt_conn *conn, enum bt_security_err reason)
+{
+	ARG_UNUSED(conn);
+	serial_out_line("SAY pairing failed (%d)", reason);
+}
+
+static struct bt_conn_auth_info_cb auth_info = {
+	.pairing_complete = on_pairing_complete,
+	.pairing_failed = on_pairing_failed,
+};
+
+static void start_advertising(struct k_work *work)
+{
+	int err;
+
+	ARG_UNUSED(work);
+	if (atomic_get(&connections) >= CONFIG_BT_MAX_CONN) {
+		return;
+	}
+	err = bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
+	if (err == -EALREADY) {
+		return;
+	}
+	if (err) {
+		serial_out_line("SAY advertising failed (%d)", err);
+		return;
+	}
+	serial_out_line("SAY advertising as \"%s\"", CONFIG_BT_DEVICE_NAME);
+}
+
+/* --- Console commands. ------------------------------------------------------------------------------------------- */
+
+static void say_stats(void)
+{
+	struct watch_link_stats w;
+
+	watch_link_get_stats(&w);
+	serial_out_line("SAY connections %ld, keyboard %s, key %s, tail %u ms", atomic_get(&connections),
+			hog_subscribed() ? "subscribed" : "not subscribed", hog_held() ? "F18 down" : "up",
+			watch_link_tail_ms());
+	serial_out_line("SAY watch: packets %u, lost %u, bad %u, clips %u (last %u), test bytes %u; serial dropped %u",
+			w.packets, w.lost, w.bad_packets, w.clips, w.last_clip_id, w.test_bytes, serial_out_dropped());
+}
+
+static void run_command(char *line)
+{
+	char *arg = strchr(line, ' ');
+	long ms;
+
+	if (arg) {
+		*arg++ = '\0';
+		while (*arg == ' ') {
+			arg++;
+		}
+	}
+	if (strcmp(line, "key") == 0 && arg) {
+		if (strncmp(arg, "tap", 3) == 0) {
+			ms = arg[3] == ' ' ? strtol(arg + 4, NULL, 10) : 120;
+			if (ms < 1 || ms > 10000) {
+				serial_out_line("SAY hold time must be 1 to 10000 ms");
+				return;
+			}
+			if (hog_key(KEY_F18, true) != 0) {
+				serial_out_line("SAY keyboard not ready: pair the board with the computer first");
+				return;
+			}
+			k_msleep(ms);
+			hog_key(KEY_F18, false);
+			serial_out_line("SAY F18 tapped, held %ld ms", ms);
+		} else if (strcmp(arg, "down") == 0 || strcmp(arg, "up") == 0) {
+			bool down = arg[0] == 'd';
+
+			serial_out_line("SAY F18 %s%s", arg, hog_key(KEY_F18, down) == 0 ? "" : " not sent: not paired?");
+		} else {
+			serial_out_line("SAY usage: key tap [ms] | key down | key up");
+		}
+	} else if (strcmp(line, "tail") == 0) {
+		if (arg) {
+			ms = strtol(arg, NULL, 10);
+			if (ms < 0 || ms > 5000) {
+				serial_out_line("SAY tail must be 0 to 5000 ms");
+				return;
+			}
+			watch_link_set_tail_ms(ms);
+		}
+		serial_out_line("SAY tail %u ms", watch_link_tail_ms());
+	} else if (strcmp(line, "stats") == 0) {
+		say_stats();
+	} else if (strcmp(line, "unpair") == 0) {
+		serial_out_line("SAY unpair: %d", bt_unpair(BT_ID_DEFAULT, BT_ADDR_LE_ANY));
+	} else if (line[0] != '\0') {
+		serial_out_line("SAY commands: key tap [ms], key down, key up, tail [ms], stats, unpair");
+	}
+}
+
+static void command_reader(void *a, void *b, void *c)
+{
+	char line[COMMAND_MAX];
+	size_t len = 0;
+	unsigned char ch;
+
+	ARG_UNUSED(a);
+	ARG_UNUSED(b);
+	ARG_UNUSED(c);
+	while (true) {
+		if (uart_poll_in(port, &ch) != 0) {
+			k_msleep(10);
+			continue;
+		}
+		if (ch == '\r' || ch == '\n') {
+			line[len] = '\0';
+			run_command(line);
+			len = 0;
+		} else if (len < sizeof(line) - 1) {
+			line[len++] = (char)ch;
+		}
+	}
+}
+
+K_THREAD_DEFINE(command_tid, COMMAND_STACK, command_reader, NULL, NULL, NULL, COMMAND_PRIO, 0, 1000);
+
+int main(void)
+{
+	int err;
+
+	watch_link_init(&serial_sink);
+	err = bt_enable(NULL);
+	if (err) {
+		serial_out_line("SAY Bluetooth init failed (%d)", err);
+		return 0;
+	}
+	settings_load();
+	bt_conn_auth_info_cb_register(&auth_info);
+	serial_out_line("SAY receiver C6 up: Bluetooth keyboard (F18) and watch link; audio as SYN AUD lines");
+	k_work_submit(&advertise_work);
+	return 0;
+}
