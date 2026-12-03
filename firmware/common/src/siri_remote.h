@@ -33,6 +33,10 @@ struct siri_remote_sink {
 	 * where reports are dropped (just after pairing).
 	 */
 	void (*buttons)(uint16_t buttons, bool suppressed);
+	/* Optional (may be NULL): every touch report as it arrives (11 bytes for one finger, 18 for two), except while
+	 * paused.
+	 */
+	void (*touch)(const uint8_t *data, uint16_t len);
 };
 
 enum siri_remote_state {

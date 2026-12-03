@@ -91,12 +91,12 @@ static struct {
 	bool report;
 } chrs[MAX_CHRS];
 static int n_chrs;
-static uint16_t audio_value, audio_end, button_value, button_end, magic_value;
+static uint16_t audio_value, audio_end, button_value, button_end, touch_value, touch_end, magic_value;
 
 static struct bt_gatt_exchange_params mtu_params;
 static struct bt_gatt_discover_params discover_params;
-static struct bt_gatt_discover_params ccc_discover_button, ccc_discover_audio;
-static struct bt_gatt_subscribe_params sub_button, sub_audio;
+static struct bt_gatt_discover_params ccc_discover_button, ccc_discover_audio, ccc_discover_touch;
+static struct bt_gatt_subscribe_params sub_button, sub_audio, sub_touch;
 static struct bt_gatt_write_params magic_write;
 static const uint8_t magic_unlock[] = {0xF0, 0x00};
 
@@ -326,6 +326,8 @@ static uint8_t on_notify(struct bt_conn *conn, struct bt_gatt_subscribe_params *
 	}
 	if (params == &sub_audio) {
 		on_audio(data, length);
+	} else if (params == &sub_touch && !paused && sink != NULL && sink->touch != NULL) {
+		sink->touch(data, length);
 	}
 	return BT_GATT_ITER_CONTINUE;
 }
@@ -360,6 +362,35 @@ static void setup_ready(void)
 	note("ready: hold the Siri button to dictate%s", err ? " (low-power link not set)" : "");
 }
 
+static void on_touch_subscribed(struct bt_conn *conn, uint8_t err, struct bt_gatt_subscribe_params *params)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(params);
+
+	if (err) {
+		note("touch subscription refused (ATT 0x%02x); buttons and audio still work", err);
+	}
+	setup_ready();
+}
+
+/* Touch is optional: if it cannot be had, the remote is still ready for buttons and audio. */
+static void subscribe_touch(void)
+{
+	memset(&sub_touch, 0, sizeof(sub_touch));
+	sub_touch.notify = on_notify;
+	sub_touch.subscribe = on_touch_subscribed;
+	sub_touch.value = BT_GATT_CCC_NOTIFY;
+	sub_touch.value_handle = touch_value;
+	sub_touch.ccc_handle = BT_GATT_AUTO_DISCOVER_CCC_HANDLE;
+	sub_touch.end_handle = touch_end;
+	sub_touch.disc_params = &ccc_discover_touch;
+	atomic_set_bit(sub_touch.flags, BT_GATT_SUBSCRIBE_FLAG_VOLATILE);
+	if (touch_value == 0 || bt_gatt_subscribe(remote_conn, &sub_touch) != 0) {
+		note("touch subscription not sent; buttons and audio still work");
+		setup_ready();
+	}
+}
+
 static void on_audio_subscribed(struct bt_conn *conn, uint8_t err, struct bt_gatt_subscribe_params *params)
 {
 	ARG_UNUSED(conn);
@@ -369,7 +400,7 @@ static void on_audio_subscribed(struct bt_conn *conn, uint8_t err, struct bt_gat
 		setup_failed("audio subscription refused");
 		return;
 	}
-	setup_ready();
+	subscribe_touch();
 }
 
 static void subscribe_audio(void)
@@ -465,7 +496,7 @@ static uint8_t on_chr(struct bt_conn *conn, const struct bt_gatt_attr *attr, str
 	}
 
 	/* Discovery done: the first three notifying Reports are audio, buttons, touch; the first other Report unlocks. */
-	audio_value = button_value = magic_value = 0;
+	audio_value = button_value = touch_value = magic_value = 0;
 	for (int i = 0; i < n_chrs; i++) {
 		if (!chrs[i].report) {
 			continue;
@@ -477,6 +508,9 @@ static uint8_t on_chr(struct bt_conn *conn, const struct bt_gatt_attr *attr, str
 			} else if (notify_index == 1) {
 				button_value = chrs[i].value;
 				button_end = chr_end(i);
+			} else if (notify_index == 2) {
+				touch_value = chrs[i].value;
+				touch_end = chr_end(i);
 			}
 			notify_index++;
 		} else if (magic_value == 0) {

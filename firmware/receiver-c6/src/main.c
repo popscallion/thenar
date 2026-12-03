@@ -12,8 +12,8 @@
  * its Opus frames going out as "SYN OPUS" lines.
  *
  * Console commands, one a line on the same serial port: "key tap [ms]", "key down", "key up", "tail [ms]", "stats",
- * "events [clear]", "hid ...", "remote pair [s]", "remote forget", "remote", "unpair" (forget every bond, the remote's
- * included). Answers come back as "SYN SAY ..." lines.
+ * "events [clear]", "hid ...", "touch log on|off", "remote pair [s]", "remote forget", "remote", "unpair" (forget every
+ * bond, the remote's included). Answers come back as "SYN SAY ..." lines.
  */
 
 #include <errno.h>
@@ -151,9 +151,32 @@ static void remote_note(const char *text)
 	event_add("remote: %s", text);
 }
 
+/* "touch log on": every touch and button report goes out as a line with the board's uptime in ms, for working out the
+ * touch surface's layout on this remote.
+ */
+static bool touch_log;
+
 static void remote_buttons(uint16_t buttons, bool suppressed)
 {
 	event_add("buttons 0x%04x%s", buttons, suppressed ? " (dropped)" : "");
+	if (touch_log) {
+		serial_out_line("SAY btn %lld 0x%04x%s", k_uptime_get(), buttons, suppressed ? " dropped" : "");
+	}
+}
+
+static void remote_touch(const uint8_t *data, uint16_t len)
+{
+	char hex[2 * 32 + 1];
+	size_t n = MIN(len, 32);
+
+	if (!touch_log) {
+		return;
+	}
+	for (size_t i = 0; i < n; i++) {
+		snprintf(hex + 2 * i, 3, "%02x", data[i]);
+	}
+	hex[2 * n] = '\0';
+	serial_out_line("SAY tch %lld %u %s", k_uptime_get(), len, hex);
 }
 
 static const struct siri_remote_sink remote_sink = {
@@ -162,6 +185,7 @@ static const struct siri_remote_sink remote_sink = {
 	.clip_end = remote_clip_end,
 	.note = remote_note,
 	.buttons = remote_buttons,
+	.touch = remote_touch,
 };
 
 static const struct watch_link_sink serial_sink = {
@@ -442,6 +466,9 @@ static void run_command(char *line)
 			return;
 		}
 		watch_link_inject(packet, len);
+	} else if (strcmp(line, "touch") == 0) {
+		touch_log = arg && strcmp(arg, "log on") == 0;
+		serial_out_line("SAY touch log %s", touch_log ? "on" : "off");
 	} else if (strcmp(line, "hid") == 0) {
 		hid_command(arg);
 	} else if (strcmp(line, "events") == 0) {
@@ -470,7 +497,8 @@ static void run_command(char *line)
 		serial_out_line("SAY unpair: %d", bt_unpair(BT_ID_DEFAULT, BT_ADDR_LE_ANY));
 	} else if (line[0] != '\0') {
 		serial_out_line("SAY commands: key tap [ms], key down, key up, key use f18|ropt, tail [ms], stats, "
-				"events [clear], hid ..., remote pair [s], remote forget, remote, unpair, inject <base64>");
+				"events [clear], hid ..., touch log on|off, remote pair [s], remote forget, remote, unpair, "
+				"inject <base64>");
 	}
 }
 
