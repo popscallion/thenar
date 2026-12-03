@@ -4,8 +4,10 @@
  *
  * The frame layout, as measured on remote firmware 0x0033 (the remote-route plan, its touch test): byte 0 is 0x32,
  * bytes 1-2 a counter, byte 3 flags, then 7 bytes a finger: X and Y as signed 12-bit numbers (X grows to the right, Y
- * upward), then size and pressure. The centre rests near (-340, -400) and the edge is about 390 units out. A click
- * shows one frame of zero size and pressure: that is skipped, not taken as a lift.
+ * upward), then size and pressure, then a byte that tells touch from hover (about 25 to 37 touching, 3 to 14 with the
+ * finger a few millimetres away, where size and pressure stay as high as a touch). The centre rests near (-340, -400)
+ * and the edge is about 390 units out. A click shows one frame of zero size and pressure: that is skipped, not taken
+ * as a lift.
  */
 
 #include <errno.h>
@@ -43,8 +45,8 @@ static int edge = 270;
 static int cx = -340, cy = -400;
 static bool invert;
 static bool off;
-static int min_size = 60;     /* readings softer than this (size or pressure) are a hovering finger, not a touch */
-static int min_pressure = 40;
+static int min_contact = 18;  /* byte 9 of a finger: below this, a finger hovering near the pad, not touching */
+static bool circle;           /* edge scroll: off, so the whole pad points */
 static int smooth = 50;       /* percent of each new reading taken (100: none) */
 static int deadzone = 4;      /* pointer travel, in pad units, that must add up before the pointer moves */
 
@@ -169,7 +171,7 @@ static void handle(const struct frame *f)
 		rem_x = rem_y = acc_wheel = acc_pan = acc_angle = 0;
 		moved_x = moved_y = 0;
 		pointer_live = false;
-		edge_touch = ex * ex + ey * ey > edge * edge;
+		edge_touch = circle && ex * ex + ey * ey > edge * edge;
 		sx = f->x * 100;
 		sy = f->y * 100;
 		last_x = f->x;
@@ -236,8 +238,8 @@ void touchpad_frame(const uint8_t *data, uint16_t len)
 	if (f.size == 0 && f.pressure == 0) {
 		return; /* the empty frame a click shows: not a lift */
 	}
-	if (f.size < min_size || f.pressure < min_pressure) {
-		return; /* a hovering or barely touching finger: not a touch */
+	if (data[9] < min_contact) {
+		return; /* a finger hovering a few millimetres away: size and pressure stay high, byte 9 drops */
 	}
 	if (k_msgq_put(&touch_frames, &f, K_NO_WAIT) == 0) {
 		k_work_submit(&process_work);
@@ -262,7 +264,7 @@ int touchpad_set(const char *name, int value)
 	} knobs[] = {
 		{"gain", &gain, 10, 1000}, {"accel", &accel, 0, 50}, {"step", &step, 5, 500},
 		{"angle", &angle, 50, 3000}, {"edge", &edge, 0, 2000}, {"cx", &cx, -2048, 2047},
-		{"cy", &cy, -2048, 2047}, {"size", &min_size, 0, 255}, {"pressure", &min_pressure, 0, 255},
+		{"cy", &cy, -2048, 2047}, {"contact", &min_contact, 0, 255},
 		{"smooth", &smooth, 10, 100}, {"deadzone", &deadzone, 0, 100},
 	};
 
@@ -272,6 +274,10 @@ int touchpad_set(const char *name, int value)
 	}
 	if (strcmp(name, "off") == 0) {
 		off = value != 0;
+		return 0;
+	}
+	if (strcmp(name, "circle") == 0) {
+		circle = value != 0;
 		return 0;
 	}
 	for (size_t i = 0; i < ARRAY_SIZE(knobs); i++) {
@@ -285,7 +291,7 @@ int touchpad_set(const char *name, int value)
 
 void touchpad_describe(char *buf, int len)
 {
-	snprintf(buf, len, "gain %d accel %d step %d angle %d edge %d cx %d cy %d size %d pressure %d smooth %d "
-		 "deadzone %d invert %d off %d", gain, accel, step, angle, edge, cx, cy, min_size, min_pressure, smooth,
+	snprintf(buf, len, "gain %d accel %d step %d circle %d angle %d edge %d cx %d cy %d contact %d smooth %d "
+		 "deadzone %d invert %d off %d", gain, accel, step, circle, angle, edge, cx, cy, min_contact, smooth,
 		 deadzone, invert, off);
 }
