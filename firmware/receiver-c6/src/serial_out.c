@@ -15,7 +15,9 @@
 
 #include "serial_out.h"
 
-/* About 1.5 s of audio lines at the watch's rate (8 kB/s of ADPCM, a third more as base64). */
+/* About 1.5 s of audio lines at the watch's rate (8 kB/s of ADPCM, a third more as base64); the Siri Remote's Opus is
+ * slower (about 4.5 kB/s).
+ */
 #define QUEUE_BYTES  16384
 #define LINE_MAX     400
 #define WRITER_STACK 1024
@@ -61,6 +63,21 @@ void serial_out_audio(uint32_t clip_id, const uint8_t *data, size_t len)
 	char line[LINE_MAX];
 	size_t used;
 	int n = snprintf(line, sizeof(line), "SYN AUD %u ", clip_id);
+
+	if (base64_encode((uint8_t *)line + n, sizeof(line) - n - 1, &used, data, len) != 0) {
+		dropped++;
+		return;
+	}
+	n += used;
+	line[n++] = '\n';
+	enqueue(line, n);
+}
+
+void serial_out_opus(uint32_t clip_id, uint16_t seq, const uint8_t *data, size_t len)
+{
+	char line[LINE_MAX];
+	size_t used;
+	int n = snprintf(line, sizeof(line), "SYN OPUS %u %u ", clip_id, seq);
 
 	if (base64_encode((uint8_t *)line + n, sizeof(line) - n - 1, &used, data, len) != 0) {
 		dropped++;

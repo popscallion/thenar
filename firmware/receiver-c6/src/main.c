@@ -8,9 +8,12 @@
  *   - the audio: each clip goes out of the USB serial port as text lines, and a helper on the computer (host/) decodes
  *     them and plays them into a virtual audio device that the dictation app listens to.
  * Two centrals at once: the watch, on the watch link (../common/src/watch_link.c), and the computer, on the keyboard.
+ * And the board is itself a central for a Siri Remote (../common/src/siri_remote.c): holding its Siri button is a clip,
+ * its Opus frames going out as "SYN OPUS" lines.
  *
  * Console commands, one a line on the same serial port: "key tap [ms]", "key down", "key up", "tail [ms]", "stats",
- * "unpair" (forget every bonded computer). Answers come back as "SYN SAY ..." lines.
+ * "remote pair [s]", "remote forget", "remote", "unpair" (forget every bond, the remote's included). Answers come back
+ * as "SYN SAY ..." lines.
  */
 
 #include <errno.h>
@@ -26,16 +29,24 @@
 #include <zephyr/kernel.h>
 #include <zephyr/settings/settings.h>
 
+#include "clip_key.h"
 #include "hog.h"
 #include "serial_out.h"
+#include "siri_remote.h"
 #include "watch_link.h"
 
 #define COMMAND_STACK 2048
 #define COMMAND_PRIO  7
 #define COMMAND_MAX   64
 
+/* The centrals this board serves as a peripheral: the watch and the computer. Its own connection to a Siri Remote,
+ * as central, does not count against them.
+ */
+#define PERIPHERAL_SLOTS 2
+#define PAIR_WINDOW_S    120
+
 static const struct device *const port = DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
-static atomic_t connections;
+static atomic_t peripherals;
 
 static void start_advertising(struct k_work *work);
 static K_WORK_DEFINE(advertise_work, start_advertising);
@@ -86,6 +97,35 @@ static int sink_key(bool down)
 	return err;
 }
 
+/* --- The Siri Remote's sink: the same serial port, its audio as Opus frames. -------------------------------------- */
+
+static void remote_clip_start(uint32_t clip_id)
+{
+	serial_out_line("START %u %u opus", clip_id, SIRI_REMOTE_SAMPLE_RATE_HZ);
+}
+
+static void remote_frame(uint32_t clip_id, uint16_t seq, const uint8_t *opus, size_t len)
+{
+	serial_out_opus(clip_id, seq, opus, len);
+}
+
+static void remote_clip_end(uint32_t clip_id)
+{
+	serial_out_line("STOP %u", clip_id);
+}
+
+static void remote_note(const char *text)
+{
+	serial_out_line("SAY remote: %s", text);
+}
+
+static const struct siri_remote_sink remote_sink = {
+	.clip_start = remote_clip_start,
+	.frame = remote_frame,
+	.clip_end = remote_clip_end,
+	.note = remote_note,
+};
+
 static const struct watch_link_sink serial_sink = {
 	.clip_start = sink_clip_start,
 	.audio = sink_audio,
@@ -98,16 +138,29 @@ static const struct watch_link_sink serial_sink = {
 
 /* --- Connections and advertising. -------------------------------------------------------------------------------- */
 
+/* Whether a central (the watch or the computer) made this connection; the Siri Remote's connection is the board's own
+ * and siri_remote.c handles it.
+ */
+static bool is_peripheral_link(struct bt_conn *conn)
+{
+	struct bt_conn_info info;
+
+	return bt_conn_get_info(conn, &info) == 0 && info.role == BT_CONN_ROLE_PERIPHERAL;
+}
+
 static void on_connected(struct bt_conn *conn, uint8_t err)
 {
 	char addr[BT_ADDR_LE_STR_LEN];
 
+	if (!is_peripheral_link(conn)) {
+		return;
+	}
 	if (err) {
 		serial_out_line("SAY connection failed (0x%02x)", err);
 		return;
 	}
 	bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
-	serial_out_line("SAY connected %s (%ld of %d)", addr, atomic_inc(&connections) + 1, CONFIG_BT_MAX_CONN);
+	serial_out_line("SAY connected %s (%ld of %d)", addr, atomic_inc(&peripherals) + 1, PERIPHERAL_SLOTS);
 	/* Advertising stops on a connection: keep advertising while there is room for the other central. */
 	k_work_submit(&advertise_work);
 }
@@ -116,16 +169,20 @@ static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 {
 	char addr[BT_ADDR_LE_STR_LEN];
 
+	if (!is_peripheral_link(conn)) {
+		return;
+	}
 	bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
 	serial_out_line("SAY disconnected %s (0x%02x)%s", addr, reason, watch_link_is_watch(conn) ? ", the watch" : "");
 	watch_link_disconnected(conn);
-	atomic_dec(&connections);
+	atomic_dec(&peripherals);
 }
 
 static void on_security_changed(struct bt_conn *conn, bt_security_t level, enum bt_security_err err)
 {
-	ARG_UNUSED(conn);
-
+	if (!is_peripheral_link(conn)) {
+		return;
+	}
 	if (err) {
 		serial_out_line("SAY pairing failed (%d)", err);
 	} else {
@@ -167,7 +224,7 @@ static void start_advertising(struct k_work *work)
 	int err;
 
 	ARG_UNUSED(work);
-	if (atomic_get(&connections) >= CONFIG_BT_MAX_CONN) {
+	if (atomic_get(&peripherals) >= PERIPHERAL_SLOTS) {
 		return;
 	}
 	err = bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
@@ -183,16 +240,27 @@ static void start_advertising(struct k_work *work)
 
 /* --- Console commands. ------------------------------------------------------------------------------------------- */
 
+static void say_remote(void)
+{
+	struct siri_remote_stats r;
+
+	siri_remote_get_stats(&r);
+	serial_out_line("SAY remote: %s%s, buttons 0x%04x, clips %u (last %u), frames %u, lost %u, bad %u",
+			siri_remote_state_name(r.state), r.paired ? " (paired)" : "", r.buttons, r.clips, r.last_clip_id,
+			r.frames, r.lost_frames, r.bad_frames);
+}
+
 static void say_stats(void)
 {
 	struct watch_link_stats w;
 
 	watch_link_get_stats(&w);
-	serial_out_line("SAY connections %ld, keyboard %s, key %s, tail %u ms", atomic_get(&connections),
-			hog_subscribed() ? "subscribed" : "not subscribed", hog_held() ? "F18 down" : "up",
-			watch_link_tail_ms());
+	serial_out_line("SAY centrals %ld of %d, keyboard %s, key %s, tail %u ms", atomic_get(&peripherals),
+			PERIPHERAL_SLOTS, hog_subscribed() ? "subscribed" : "not subscribed",
+			hog_held() ? "F18 down" : "up", clip_key_tail_ms());
 	serial_out_line("SAY watch: packets %u, lost %u, bad %u, clips %u (last %u), test bytes %u; serial dropped %u",
 			w.packets, w.lost, w.bad_packets, w.clips, w.last_clip_id, w.test_bytes, serial_out_dropped());
+	say_remote();
 }
 
 static void run_command(char *line)
@@ -239,10 +307,24 @@ static void run_command(char *line)
 		serial_out_line("SAY tail %u ms", watch_link_tail_ms());
 	} else if (strcmp(line, "stats") == 0) {
 		say_stats();
+	} else if (strcmp(line, "remote") == 0) {
+		if (arg == NULL) {
+			say_remote();
+		} else if (strncmp(arg, "pair", 4) == 0) {
+			long s = arg[4] == ' ' ? strtol(arg + 5, NULL, 10) : PAIR_WINDOW_S;
+
+			siri_remote_pair(s >= 10 && s <= 600 ? (uint32_t)s : PAIR_WINDOW_S);
+		} else if (strcmp(arg, "forget") == 0) {
+			siri_remote_forget();
+		} else {
+			serial_out_line("SAY usage: remote | remote pair [s] | remote forget");
+		}
 	} else if (strcmp(line, "unpair") == 0) {
+		siri_remote_forget();
 		serial_out_line("SAY unpair: %d", bt_unpair(BT_ID_DEFAULT, BT_ADDR_LE_ANY));
 	} else if (line[0] != '\0') {
-		serial_out_line("SAY commands: key tap [ms], key down, key up, tail [ms], stats, unpair");
+		serial_out_line("SAY commands: key tap [ms], key down, key up, tail [ms], stats, remote pair [s], remote "
+				"forget, remote, unpair");
 	}
 }
 
@@ -284,7 +366,9 @@ int main(void)
 	}
 	settings_load();
 	bt_conn_auth_info_cb_register(&auth_info);
-	serial_out_line("SAY receiver C6 up: Bluetooth keyboard (F18) and watch link; audio as SYN AUD lines");
+	serial_out_line("SAY receiver C6 up: Bluetooth keyboard (F18), watch link, Siri Remote; audio as SYN AUD and SYN "
+			"OPUS lines");
 	k_work_submit(&advertise_work);
+	siri_remote_start(&remote_sink);
 	return 0;
 }

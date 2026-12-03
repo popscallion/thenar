@@ -54,7 +54,9 @@ struct watch_link_stats {
 	uint32_t test_bytes;
 };
 
-/* Set the sink. Call once, before Bluetooth is enabled. */
+/* Set the sink. Call once, before Bluetooth is enabled. Also sets up the board's clip key (clip_key.c) from the sink's
+ * pending, flush and key, which other handhelds then share.
+ */
 void watch_link_init(const struct watch_link_sink *sink);
 
 /* Tell the link a connection has ended: if it was the watch's, its clip ends as a STOP would end it. */

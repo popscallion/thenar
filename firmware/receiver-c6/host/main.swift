@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // syndactyl-c6-bridge: the computer's half of the ESP32-C6 receiver stand-in. It reads the board's USB serial port,
-// decodes each clip's audio (IMA ADPCM, the codec in watch/Shared/IMAADPCM.swift) and plays it into an output device,
-// "BlackHole 2ch" by default, which the dictation app uses as its microphone. Lines typed on standard input go to the
-// board (e.g. "key tap", "stats"). One line is printed per clip.
+// decodes each clip's audio and plays it into an output device, "BlackHole 2ch" by default, which the dictation app uses
+// as its microphone. Two codecs: IMA ADPCM from the watch ("SYN AUD" lines; watch/Shared/IMAADPCM.swift) and Opus from
+// a Siri Remote ("SYN OPUS" lines, decoded by macOS). Lines typed on standard input go to the board (e.g. "key tap",
+// "stats", "remote pair"). One line is printed per clip.
 //
 //   syndactyl-c6-bridge [PORT] [--device NAME] [--verbose]
 //   syndactyl-c6-bridge --list        (the audio devices it can play into)
+//   syndactyl-c6-bridge --input FILE [--wav OUT.wav]   (read board lines from a file or FIFO instead of a port; with
+//                                                       --wav, write the audio to a file instead of playing it)
 //
 // PORT defaults to the one /dev/cu.usbmodem* there is.
 
@@ -21,6 +24,8 @@ struct Options {
     var port: String?
     var device = "BlackHole 2ch"
     var verbose = false
+    var input: String?
+    var wav: String?
 }
 
 func parseOptions() -> Options {
@@ -33,11 +38,17 @@ func parseOptions() -> Options {
             options.device = name
         case "--verbose":
             options.verbose = true
+        case "--input":
+            guard let path = args.popFirst() else { fail("--input needs a file") }
+            options.input = path
+        case "--wav":
+            guard let path = args.popFirst() else { fail("--wav needs a file") }
+            options.wav = path
         case "--list":
             for (_, name) in audioDevices() { print(name) }
             exit(0)
         case "-h", "--help":
-            print("usage: syndactyl-c6-bridge [PORT] [--device NAME] [--verbose] | --list")
+            print("usage: syndactyl-c6-bridge [PORT] [--device NAME] [--verbose] | --list | --input FILE [--wav OUT.wav]")
             exit(0)
         default:
             if arg.hasPrefix("-") { fail("unknown option: \(arg)") }
@@ -105,8 +116,14 @@ func outputDevice(named name: String) -> AudioDeviceID? {
     audioDevices().first { $0.1 == name }?.0
 }
 
+/// Where decoded audio goes.
+protocol AudioSink: AnyObject {
+    func play(_ samples: [Int16])
+    func finish()
+}
+
 /// Plays decoded clips into one output device.
-final class Player {
+final class Player: AudioSink {
     let engine = AVAudioEngine()
     let node = AVAudioPlayerNode()
     let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
@@ -141,25 +158,111 @@ final class Player {
         for (i, s) in samples.enumerated() { out[i] = Float(s) / 32768 }
         node.scheduleBuffer(buffer)
     }
+
+    func finish() {}
+}
+
+/// Writes every clip's audio, one after another, to a 16-bit mono WAV file (for tests: nothing is played).
+final class WAVSink: AudioSink {
+    let path: String
+    var samples = [Int16]()
+
+    init(path: String) { self.path = path }
+
+    func play(_ s: [Int16]) { samples.append(contentsOf: s) }
+
+    func finish() {
+        var data = Data()
+        func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+        func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+        let bytes = UInt32(samples.count * 2)
+        data.append(contentsOf: Array("RIFF".utf8)); u32(36 + bytes); data.append(contentsOf: Array("WAVE".utf8))
+        data.append(contentsOf: Array("fmt ".utf8)); u32(16); u16(1); u16(1); u32(UInt32(sampleRate))
+        u32(UInt32(sampleRate) * 2); u16(2); u16(16)
+        data.append(contentsOf: Array("data".utf8)); u32(bytes)
+        for s in samples { withUnsafeBytes(of: s.littleEndian) { data.append(contentsOf: $0) } }
+        FileManager.default.createFile(atPath: path, contents: data)
+    }
+}
+
+/// Decodes the Siri Remote's Opus frames (CELT-only wideband, 16 kHz mono, 20 ms each) with macOS's own decoder.
+final class OpusDecoder {
+    static let frameSamples = 320
+    let inFormat: AVAudioFormat
+    let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 1, interleaved: true)!
+    let converter: AVAudioConverter
+
+    init() {
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: sampleRate, mFormatID: kAudioFormatOpus, mFormatFlags: 0, mBytesPerPacket: 0,
+            mFramesPerPacket: UInt32(OpusDecoder.frameSamples), mBytesPerFrame: 0, mChannelsPerFrame: 1,
+            mBitsPerChannel: 0, mReserved: 0)
+        guard let format = AVAudioFormat(streamDescription: &asbd),
+            let converter = AVAudioConverter(from: format, to: outFormat)
+        else { fail("this Mac cannot decode Opus") }
+        inFormat = format
+        self.converter = converter
+    }
+
+    /// Forget the previous clip's state.
+    func reset() { converter.reset() }
+
+    /// One Opus packet in, its PCM out (empty if it does not decode).
+    func decode(_ packet: Data) -> [Int16] {
+        let input = AVAudioCompressedBuffer(format: inFormat, packetCapacity: 1, maximumPacketSize: packet.count)
+        packet.copyBytes(to: input.data.assumingMemoryBound(to: UInt8.self), count: packet.count)
+        input.byteLength = UInt32(packet.count)
+        input.packetCount = 1
+        input.packetDescriptions![0] = AudioStreamPacketDescription(
+            mStartOffset: 0, mVariableFramesInPacket: 0, mDataByteSize: UInt32(packet.count))
+        guard let output = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: 2880) else { return [] }
+        var given = false
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, inputStatus in
+            if given {
+                inputStatus.pointee = .noDataNow
+                return nil
+            }
+            given = true
+            inputStatus.pointee = .haveData
+            return input
+        }
+        guard status != .error, let channel = output.int16ChannelData else { return [] }
+        return Array(UnsafeBufferPointer(start: channel[0], count: Int(output.frameLength)))
+    }
 }
 
 /// One clip's counters, for its line when it ends.
 struct Clip {
     let id: String
+    let opus: Bool
     let started = Date()
     var packets = 0
     var samples = 0
     var gaps = 0
     var gapSamples = 0
     var bad = 0
+    var nextSeq: UInt16?
 }
+
+/// Lost Opus frames up to this many become silence of their length; a longer gap is left out.
+let maxLostFrames = 8
 
 setvbuf(stdout, nil, _IOLBF, 0) // a line per clip, even when the output is a pipe
 let options = parseOptions()
-let portPath = options.port ?? findPort()
-let player = Player(deviceName: options.device)
-let fd = openPort(portPath)
-print("syndactyl-c6-bridge: reading \(portPath), playing into \"\(options.device)\". Type commands for the board.")
+let portPath = options.input == nil ? (options.port ?? findPort()) : ""
+
+let player: AudioSink = options.wav.map { WAVSink(path: $0) } ?? Player(deviceName: options.device)
+let fd: Int32
+if let input = options.input {
+    fd = open(input, O_RDONLY)
+    guard fd >= 0 else { fail("cannot open \(input): \(String(cString: strerror(errno)))") }
+    print("syndactyl-c6-bridge: reading \(input)" + (options.wav.map { ", writing \($0)" } ?? ", playing into \"\(options.device)\""))
+} else {
+    fd = openPort(portPath)
+    print("syndactyl-c6-bridge: reading \(portPath), playing into \"\(options.device)\". Type commands for the board.")
+}
+let opus = OpusDecoder()
 
 var clip: Clip?
 
@@ -168,10 +271,33 @@ func handle(_ line: String) {
         if options.verbose, !line.isEmpty { print("  (board) \(line)") }
         return
     }
-    let fields = line.dropFirst(4).split(separator: " ", maxSplits: 2).map(String.init)
+    let fields = line.dropFirst(4).split(separator: " ", maxSplits: line.hasPrefix("SYN OPUS ") ? 3 : 2)
+        .map(String.init)
     switch fields.first {
     case "START":
-        clip = Clip(id: fields.count > 1 ? fields[1] : "?")
+        let isOpus = fields.count > 2 && fields[2].hasSuffix("opus")
+        clip = Clip(id: fields.count > 1 ? fields[1] : "?", opus: isOpus)
+        if isOpus { opus.reset() }
+    case "OPUS":
+        guard fields.count == 4, clip?.id == fields[1], let seq = UInt16(fields[2]),
+            let packet = Data(base64Encoded: fields[3]), !packet.isEmpty
+        else {
+            clip?.bad += 1
+            return
+        }
+        if let expected = clip?.nextSeq, seq != expected {
+            let lost = Int(seq &- expected)
+            let filled = min(lost, maxLostFrames) * OpusDecoder.frameSamples
+            player.play([Int16](repeating: 0, count: filled))
+            clip?.gaps += 1
+            clip?.gapSamples += filled
+        }
+        clip?.nextSeq = seq &+ 1
+        let samples = opus.decode(packet)
+        if samples.isEmpty { clip?.bad += 1 }
+        player.play(samples)
+        clip?.packets += 1
+        clip?.samples += samples.count
     case "AUD":
         guard fields.count == 3, clip?.id == fields[1], let payload = Data(base64Encoded: fields[2]),
             payload.count >= 4
@@ -193,8 +319,8 @@ func handle(_ line: String) {
     case "STOP":
         if let c = clip {
             let seconds = Double(c.samples + c.gapSamples) / sampleRate
-            print(String(format: "clip %@: %.2f s, %d packets, %d gaps (%.2f s of silence), %d bad lines",
-                c.id, seconds, c.packets, c.gaps, Double(c.gapSamples) / sampleRate, c.bad))
+            print(String(format: "clip %@ (%@): %.2f s, %d packets, %d gaps (%.2f s of silence), %d bad lines",
+                c.id, c.opus ? "Opus" : "ADPCM", seconds, c.packets, c.gaps, Double(c.gapSamples) / sampleRate, c.bad))
         }
         clip = nil
     case "SAY":
@@ -205,12 +331,14 @@ func handle(_ line: String) {
 }
 
 // Standard input goes to the board, a line at a time.
-Thread {
-    while let line = readLine() {
-        let bytes = Array((line + "\n").utf8)
-        _ = bytes.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
-    }
-}.start()
+if options.input == nil {
+    Thread {
+        while let line = readLine() {
+            let bytes = Array((line + "\n").utf8)
+            _ = bytes.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        }
+    }.start()
+}
 
 var pending = [UInt8]()
 var chunk = [UInt8](repeating: 0, count: 4096)
@@ -221,6 +349,7 @@ while true {
         fail("reading \(portPath): \(String(cString: strerror(errno)))")
     }
     if n == 0 {
+        if options.input != nil { break } // the end of the file, or the FIFO's writer has gone
         usleep(10_000)
         continue
     }
@@ -232,3 +361,4 @@ while true {
     }
     if pending.count > 65_536 { pending.removeAll() }
 }
+player.finish()

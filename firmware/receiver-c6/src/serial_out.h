@@ -18,6 +18,9 @@ void serial_out_line(const char *fmt, ...) __printf_like(1, 2);
 /* Queue "SYN AUD <clip> <base64 of data>". */
 void serial_out_audio(uint32_t clip_id, const uint8_t *data, size_t len);
 
+/* Queue "SYN OPUS <clip> <seq> <base64 of one Opus frame>", the Siri Remote's audio. */
+void serial_out_opus(uint32_t clip_id, uint16_t seq, const uint8_t *data, size_t len);
+
 /* Bytes queued and not yet written to the port. */
 size_t serial_out_pending(void);
 
