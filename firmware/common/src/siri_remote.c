@@ -115,6 +115,12 @@ static void setup_begin(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(enc_fallback_work, setup_begin);
 static void tail_step(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(tail_work, tail_step);
+/* Notes when the remote's audio stops while the Siri button is still down (a time limit on the remote's side). */
+static void stall_step(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(stall_work, stall_step);
+#define STALL_MS 1000
+static int64_t pressed_at;
+static uint32_t clip_frames;
 static void pair_window_end(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(pair_window_work, pair_window_end);
 
@@ -207,6 +213,17 @@ static void tail_step(struct k_work *work)
 	k_mutex_unlock(&lock);
 }
 
+static void stall_step(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	k_mutex_lock(&lock, K_FOREVER);
+	if (clip_open && siri_down) {
+		note("no audio for %d ms while the Siri button is still down: clip %u, %u frames, %lld ms after the press",
+		     STALL_MS, clip_id, clip_frames, last_frame_at - pressed_at);
+	}
+	k_mutex_unlock(&lock);
+}
+
 static void on_buttons(uint16_t buttons)
 {
 	bool down = (buttons & BUTTON_SIRI) != 0;
@@ -222,6 +239,10 @@ static void on_buttons(uint16_t buttons)
 		stats.last_clip_id = clip_id;
 		have_seq = false;
 		last_frame_at = k_uptime_get();
+		pressed_at = last_frame_at;
+		clip_frames = 0;
+		note("Siri down: clip %u", clip_id);
+		k_work_reschedule(&stall_work, K_MSEC(STALL_MS));
 		sink->clip_start(clip_id);
 		if (clip_key_press() != 0) {
 			note("Siri button down, but the key was not sent: is a computer connected?");
@@ -229,6 +250,8 @@ static void on_buttons(uint16_t buttons)
 	} else if (!down && siri_down) {
 		siri_down = false;
 		released_at = k_uptime_get();
+		k_work_cancel_delayable(&stall_work);
+		note("Siri up: clip %u, held %lld ms, %u frames", clip_id, released_at - pressed_at, clip_frames);
 		k_work_reschedule(&tail_work, K_MSEC(TAIL_QUIET_MS));
 	}
 	k_mutex_unlock(&lock);
@@ -258,6 +281,10 @@ static void on_audio(const uint8_t *data, uint16_t len)
 		next_seq = seq + 1;
 		last_frame_at = k_uptime_get();
 		stats.frames++;
+		clip_frames++;
+		if (siri_down) {
+			k_work_reschedule(&stall_work, K_MSEC(STALL_MS));
+		}
 		sink->frame(clip_id, seq, data + AUDIO_HEADER, opus_len);
 	}
 	k_mutex_unlock(&lock);

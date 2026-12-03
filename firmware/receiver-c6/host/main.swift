@@ -306,6 +306,16 @@ struct Clip {
 let maxLostFrames = 8
 
 setvbuf(stdout, nil, _IOLBF, 0) // a line per clip, even when the output is a pipe
+
+/// Every line the tool prints starts with the time of day, to the millisecond, so a log can be read against events.
+let clock: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "HH:mm:ss.SSS"
+    return f
+}()
+func print(_ text: String) {
+    Swift.print("\(clock.string(from: Date())) \(text)")
+}
 let options = parseOptions()
 let portPath = options.input == nil ? (options.port ?? findPort()) : ""
 
