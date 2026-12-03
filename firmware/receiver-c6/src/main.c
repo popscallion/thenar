@@ -12,8 +12,8 @@
  * its Opus frames going out as "SYN OPUS" lines.
  *
  * Console commands, one a line on the same serial port: "key tap [ms]", "key down", "key up", "tail [ms]", "stats",
- * "events [clear]", "remote pair [s]", "remote forget", "remote", "unpair" (forget every bond, the remote's included).
- * Answers come back as "SYN SAY ..." lines.
+ * "events [clear]", "hid ...", "remote pair [s]", "remote forget", "remote", "unpair" (forget every bond, the remote's
+ * included). Answers come back as "SYN SAY ..." lines.
  */
 
 #include <errno.h>
@@ -281,6 +281,82 @@ static void start_advertising(struct k_work *work)
 
 /* --- Console commands. ------------------------------------------------------------------------------------------- */
 
+/* "hid ..." test sends to one central, by slot: "hid" lists the slots; "hid key S USAGE [MODS] [MS]", "hid fn S [MS]",
+ * "hid cons S USAGE [MS]", "hid click S [BUTTON]", "hid move S X Y", "hid scroll S N" (numbers in hex where they are
+ * usages or modifier bits, else decimal). Each press is released after MS (default 100).
+ */
+static void hid_command(char *arg)
+{
+	char *words[6] = {0};
+	int n = 0;
+	char *save;
+
+	for (char *w = arg ? strtok_r(arg, " ", &save) : NULL; w && n < 6; w = strtok_r(NULL, " ", &save)) {
+		words[n++] = w;
+	}
+	if (n == 0) {
+		for (int i = 0; i < 2; i++) {
+			struct bt_conn *conn = hog_peer(i);
+			char addr[BT_ADDR_LE_STR_LEN] = "empty";
+
+			if (conn) {
+				bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
+			}
+			serial_out_line("SAY hid slot %d: %s%s", i, addr,
+					conn ? (hog_peer_subscribed(i) ? ", keyboard notifications on" : ", not subscribed") : "");
+		}
+		return;
+	}
+	if (n < 2) {
+		serial_out_line("SAY usage: hid | hid key S USAGE [MODS] [MS] | hid fn S [MS] | hid cons S USAGE [MS] | "
+				"hid click S [BUTTON] | hid move S X Y | hid scroll S N");
+		return;
+	}
+	int slot = atoi(words[1]);
+	int err;
+
+	if (strcmp(words[0], "key") == 0 && n >= 3) {
+		uint8_t usage = strtoul(words[2], NULL, 16);
+		uint8_t mods = n >= 4 ? strtoul(words[3], NULL, 16) : 0;
+		int ms = n >= 5 ? atoi(words[4]) : 100;
+
+		err = hog_test_keyboard(slot, mods, false, usage);
+		k_msleep(ms);
+		hog_test_keyboard(slot, 0, false, 0);
+		serial_out_line("SAY hid key 0x%02x mods 0x%02x to slot %d, %d ms: %d", usage, mods, slot, ms, err);
+	} else if (strcmp(words[0], "fn") == 0) {
+		int ms = n >= 3 ? atoi(words[2]) : 100;
+
+		err = hog_test_keyboard(slot, 0, true, 0);
+		k_msleep(ms);
+		hog_test_keyboard(slot, 0, false, 0);
+		serial_out_line("SAY hid fn to slot %d, %d ms: %d", slot, ms, err);
+	} else if (strcmp(words[0], "cons") == 0 && n >= 3) {
+		uint16_t usage = strtoul(words[2], NULL, 16);
+		int ms = n >= 4 ? atoi(words[3]) : 100;
+
+		err = hog_test_consumer(slot, usage);
+		k_msleep(ms);
+		hog_test_consumer(slot, 0);
+		serial_out_line("SAY hid consumer 0x%03x to slot %d, %d ms: %d", usage, slot, ms, err);
+	} else if (strcmp(words[0], "click") == 0) {
+		int button = n >= 3 ? atoi(words[2]) : 1;
+
+		err = hog_test_mouse(slot, BIT(CLAMP(button, 1, 5) - 1), 0, 0, 0, 0);
+		k_msleep(80);
+		hog_test_mouse(slot, 0, 0, 0, 0, 0);
+		serial_out_line("SAY hid click button %d to slot %d: %d", button, slot, err);
+	} else if (strcmp(words[0], "move") == 0 && n >= 4) {
+		err = hog_test_mouse(slot, 0, CLAMP(atoi(words[2]), -127, 127), CLAMP(atoi(words[3]), -127, 127), 0, 0);
+		serial_out_line("SAY hid move to slot %d: %d", slot, err);
+	} else if (strcmp(words[0], "scroll") == 0 && n >= 3) {
+		err = hog_test_mouse(slot, 0, 0, 0, CLAMP(atoi(words[2]), -127, 127), 0);
+		serial_out_line("SAY hid scroll to slot %d: %d", slot, err);
+	} else {
+		serial_out_line("SAY hid: unknown or incomplete");
+	}
+}
+
 static void say_remote(void)
 {
 	struct siri_remote_stats r;
@@ -366,6 +442,8 @@ static void run_command(char *line)
 			return;
 		}
 		watch_link_inject(packet, len);
+	} else if (strcmp(line, "hid") == 0) {
+		hid_command(arg);
 	} else if (strcmp(line, "events") == 0) {
 		if (arg && strcmp(arg, "clear") == 0) {
 			events_clear();
@@ -392,7 +470,7 @@ static void run_command(char *line)
 		serial_out_line("SAY unpair: %d", bt_unpair(BT_ID_DEFAULT, BT_ADDR_LE_ANY));
 	} else if (line[0] != '\0') {
 		serial_out_line("SAY commands: key tap [ms], key down, key up, key use f18|ropt, tail [ms], stats, "
-				"events [clear], remote pair [s], remote forget, remote, unpair, inject <base64>");
+				"events [clear], hid ..., remote pair [s], remote forget, remote, unpair, inject <base64>");
 	}
 }
 

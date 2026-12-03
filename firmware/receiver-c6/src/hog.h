@@ -24,6 +24,17 @@ int hog_key(uint8_t usage, bool down);
 /* Whether a computer is subscribed to the keyboard's reports now. */
 bool hog_subscribed(void);
 
+/* Test sends to one central only, by slot (0 or 1, in connection order; see hog_peer): one report each, so a press
+ * needs a second call with everything released. Each returns 0, -ENOTCONN (no central in that slot) or the notify
+ * error.
+ */
+struct bt_conn;
+struct bt_conn *hog_peer(int index);
+bool hog_peer_subscribed(int index);
+int hog_test_keyboard(int index, uint8_t modifiers, bool fn, uint8_t key);
+int hog_test_consumer(int index, uint16_t usage);
+int hog_test_mouse(int index, uint8_t buttons, int8_t x, int8_t y, int8_t wheel, int8_t pan);
+
 /* The key held now, or 0. */
 uint8_t hog_held(void);
 
