@@ -9,7 +9,7 @@
  *
  * The map is the Mac's, fixed in keymap.c for now. Safety: everything is released when keymap_reset() is called
  * (pause, a lost link), repeats stop after 10 s, the app switcher lets go of Command after 10 s, and while it holds
- * Command only the ring's left and right do anything.
+ * Command only the volume rocker does anything.
  */
 
 #ifndef SYNDACTYL_KEYMAP_H_

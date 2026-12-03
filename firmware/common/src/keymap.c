@@ -81,10 +81,10 @@ struct state_map {
 static const struct state_map map[BUTTONS][2] = {
 	/* TV: Mission Control, Raycast or Spotlight; App Exposé, the status line. */
 	[0] = {TAP_HOLD(KEY(M_CTRL, U_UP), KEY(M_GUI, U_SPACE)), TAP_HOLD(KEY(M_CTRL, U_DOWN), STATUS)},
-	/* Volume up: Tab; one more word selected. */
-	[1] = {REPEAT(KEY(0, U_TAB), 400, 150), REPEAT(KEY(M_ALT | M_SHIFT, U_RIGHT), 400, 150)},
-	/* Volume down: Shift+Tab; one word less selected. */
-	[2] = {REPEAT(KEY(M_SHIFT, U_TAB), 400, 150), REPEAT(KEY(M_ALT | M_SHIFT, U_LEFT), 400, 150)},
+	/* Volume up: next tab; the app switcher, next. */
+	[1] = {REPEAT(KEY(M_CTRL, U_TAB), 500, 400), SWITCHER(KEY(M_GUI, U_TAB))},
+	/* Volume down: previous tab; the app switcher, previous. */
+	[2] = {REPEAT(KEY(M_CTRL | M_SHIFT, U_TAB), 500, 400), SWITCHER(KEY(M_GUI | M_SHIFT, U_TAB))},
 	/* Centre: click; right click. */
 	[3] = {TAP_HOLD(CLICK(1), NONE_ACT), TAP_HOLD(CLICK(2), NONE_ACT)},
 	/* Power: Escape, lock screen; close tab or window, the pocket lock. */
@@ -98,14 +98,11 @@ static const struct state_map map[BUTTONS][2] = {
 	       TAP_HOLD(KEY(M_GUI, U_C), KEY(M_GUI | M_SHIFT, U_V))},
 	/* Play/Pause: Return or the layer, handled apart. */
 	[8] = {NOTHING, NOTHING},
-	/* Ring up: arrow; previous tab. */
-	[9] = {REPEAT(KEY(0, U_UP), 400, 60), REPEAT(KEY(M_CTRL | M_SHIFT, U_TAB), 500, 400)},
-	/* Ring right: arrow; the app switcher, next. */
-	[10] = {REPEAT(KEY(0, U_RIGHT), 400, 60), SWITCHER(KEY(M_GUI, U_TAB))},
-	/* Ring down: arrow; next tab. */
-	[11] = {REPEAT(KEY(0, U_DOWN), 400, 60), REPEAT(KEY(M_CTRL, U_TAB), 500, 400)},
-	/* Ring left: arrow; the app switcher, previous. */
-	[12] = {REPEAT(KEY(0, U_LEFT), 400, 60), SWITCHER(KEY(M_GUI | M_SHIFT, U_TAB))},
+	/* The ring: arrows; on the layer, text selection (Option+Shift+arrow: by word, by paragraph). */
+	[9] = {REPEAT(KEY(0, U_UP), 400, 60), REPEAT(KEY(M_ALT | M_SHIFT, U_UP), 400, 150)},
+	[10] = {REPEAT(KEY(0, U_RIGHT), 400, 60), REPEAT(KEY(M_ALT | M_SHIFT, U_RIGHT), 400, 150)},
+	[11] = {REPEAT(KEY(0, U_DOWN), 400, 60), REPEAT(KEY(M_ALT | M_SHIFT, U_DOWN), 400, 150)},
+	[12] = {REPEAT(KEY(0, U_LEFT), 400, 60), REPEAT(KEY(M_ALT | M_SHIFT, U_LEFT), 400, 150)},
 };
 
 struct bstate {
@@ -252,7 +249,7 @@ static void press(int i, int64_t t)
 	bool layer = play_down;
 	const struct state_map *m;
 
-	if (switcher && bit != REMOTE_RIGHT && bit != REMOTE_LEFT) {
+	if (switcher && map[i][1].kind != K_SWITCHER) {
 		return; /* Command is down: only walking through apps */
 	}
 	if (play_down) {
