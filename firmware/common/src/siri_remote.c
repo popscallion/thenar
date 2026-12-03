@@ -104,6 +104,9 @@ static const uint8_t magic_unlock[] = {0xF0, 0x00};
 static bool siri_down;
 static bool clip_open;
 static uint32_t clip_id;
+static bool paused;
+static bool wait_release; /* after a pause: drop reports until every button is up */
+static uint16_t last_buttons; /* the last report, dropped or not */
 static int64_t released_at;
 static int64_t last_frame_at;
 static bool have_seq;
@@ -299,17 +302,29 @@ static uint8_t on_notify(struct bt_conn *conn, struct bt_gatt_subscribe_params *
 		params->value_handle = 0;
 		return BT_GATT_ITER_STOP;
 	}
-	bool suppressed = k_uptime_get() < suppress_until;
+	if (params == &sub_button && length >= 2) {
+		uint16_t buttons = sys_get_le16(data);
+		bool drop;
 
-	if (params == &sub_button && length >= 2 && sink != NULL && sink->buttons != NULL) {
-		sink->buttons(sys_get_le16(data), suppressed);
-	}
-	if (suppressed) {
+		k_mutex_lock(&lock, K_FOREVER);
+		last_buttons = buttons;
+		if (wait_release && !paused && buttons == 0) {
+			wait_release = false;
+		}
+		drop = k_uptime_get() < suppress_until || paused || wait_release;
+		k_mutex_unlock(&lock);
+		if (sink != NULL && sink->buttons != NULL) {
+			sink->buttons(buttons, drop);
+		}
+		if (!drop) {
+			on_buttons(buttons);
+		}
 		return BT_GATT_ITER_CONTINUE;
 	}
-	if (params == &sub_button && length >= 2) {
-		on_buttons(sys_get_le16(data));
-	} else if (params == &sub_audio) {
+	if (k_uptime_get() < suppress_until) {
+		return BT_GATT_ITER_CONTINUE;
+	}
+	if (params == &sub_audio) {
 		on_audio(data, length);
 	}
 	return BT_GATT_ITER_CONTINUE;
@@ -790,6 +805,24 @@ void siri_remote_forget(void)
 	}
 	forget_addr();
 	note("forgotten");
+}
+
+void siri_remote_set_paused(bool on)
+{
+	k_mutex_lock(&lock, K_FOREVER);
+	if (on == paused) {
+		k_mutex_unlock(&lock);
+		return;
+	}
+	paused = on;
+	stats.paused = on;
+	if (on) {
+		end_clip(); /* the key comes up now: nobody is listening for the tail */
+	} else {
+		wait_release = last_buttons != 0;
+	}
+	k_mutex_unlock(&lock);
+	note(on ? "paused: the computer is not listening" : "resumed");
 }
 
 void siri_remote_get_stats(struct siri_remote_stats *out)

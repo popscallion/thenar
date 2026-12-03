@@ -52,6 +52,7 @@ struct siri_remote_stats {
 	uint32_t lost_frames;
 	uint32_t bad_frames;
 	uint32_t last_clip_id;
+	bool paused;
 };
 
 /* Set the sink and, if a remote was paired before, start reconnecting to it. Call after bt_enable() and
@@ -63,6 +64,12 @@ void siri_remote_start(const struct siri_remote_sink *sink);
  * window_s seconds.
  */
 void siri_remote_pair(uint32_t window_s);
+
+/* Pause while the computer is not listening (asleep): button reports are dropped and a clip under way ends at once.
+ * The link to the remote stays up. After the pause, a button already held when it ended counts only once every button
+ * has been released, so a press is never taken up halfway.
+ */
+void siri_remote_set_paused(bool paused);
 
 /* Forget the paired remote: disconnect, delete its bond and stop reconnecting. */
 void siri_remote_forget(void);

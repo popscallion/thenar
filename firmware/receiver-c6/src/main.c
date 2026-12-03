@@ -286,9 +286,9 @@ static void say_remote(void)
 	struct siri_remote_stats r;
 
 	siri_remote_get_stats(&r);
-	serial_out_line("SAY remote: %s%s, buttons 0x%04x, clips %u (last %u), frames %u, lost %u, bad %u",
-			siri_remote_state_name(r.state), r.paired ? " (paired)" : "", r.buttons, r.clips, r.last_clip_id,
-			r.frames, r.lost_frames, r.bad_frames);
+	serial_out_line("SAY remote: %s%s%s, buttons 0x%04x, clips %u (last %u), frames %u, lost %u, bad %u",
+			siri_remote_state_name(r.state), r.paired ? " (paired)" : "", r.paused ? ", paused" : "", r.buttons,
+			r.clips, r.last_clip_id, r.frames, r.lost_frames, r.bad_frames);
 }
 
 static void say_stats(void)
@@ -444,6 +444,8 @@ static void antenna_on(void)
  * A computer sends a start-of-frame packet every millisecond on a working full-speed USB bus and stops when it suspends
  * the bus (asleep) or goes away. The C6's USB serial port keeps the number of the last one it saw; when that number
  * stops changing, the bus is quiet. The Bluetooth keyboard link is no help here: the Mac keeps it up while it sleeps.
+ * While the bus is quiet the remote is paused (siri_remote_set_paused), but only once the bus has been seen working
+ * since start: a board powered by a charger never pauses.
  */
 #define USB_POLL_MS     50
 #define USB_QUIET_POLLS 3 /* the frame number unchanged for 150 ms */
@@ -453,6 +455,7 @@ static K_WORK_DELAYABLE_DEFINE(usb_watch, usb_watch_step);
 static uint32_t usb_last_frame = UINT32_MAX;
 static uint32_t usb_still;
 static bool usb_quiet;
+static bool usb_seen_active;
 static uint32_t usb_quiet_times;
 
 static void usb_watch_step(struct k_work *work)
@@ -465,12 +468,19 @@ static void usb_watch_step(struct k_work *work)
 			usb_quiet = true;
 			usb_quiet_times++;
 			event_add("USB bus quiet (frame %u)", frame);
+			if (usb_seen_active) {
+				siri_remote_set_paused(true);
+			}
 		}
 	} else {
 		usb_still = 0;
+		if (usb_last_frame != UINT32_MAX) {
+			usb_seen_active = true;
+		}
 		if (usb_quiet) {
 			usb_quiet = false;
 			event_add("USB bus active again");
+			siri_remote_set_paused(false);
 			serial_out_line("SAY USB bus active again (it was quiet %u time(s) since start)", usb_quiet_times);
 		}
 		usb_last_frame = frame;
