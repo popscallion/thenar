@@ -29,6 +29,8 @@
 #include <zephyr/drivers/uart.h>
 #include <zephyr/kernel.h>
 #include <zephyr/settings/settings.h>
+#include <zephyr/sys/sys_io.h>
+#include <soc/usb_serial_jtag_reg.h>
 #include <zephyr/sys/base64.h>
 
 #include "clip_key.h"
@@ -438,6 +440,44 @@ static void antenna_on(void)
 #endif
 }
 
+/* --- The USB bus: whether the computer is listening. -----------------------------------------------------------------
+ * A computer sends a start-of-frame packet every millisecond on a working full-speed USB bus and stops when it suspends
+ * the bus (asleep) or goes away. The C6's USB serial port keeps the number of the last one it saw; when that number
+ * stops changing, the bus is quiet. The Bluetooth keyboard link is no help here: the Mac keeps it up while it sleeps.
+ */
+#define USB_POLL_MS     50
+#define USB_QUIET_POLLS 3 /* the frame number unchanged for 150 ms */
+
+static void usb_watch_step(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(usb_watch, usb_watch_step);
+static uint32_t usb_last_frame = UINT32_MAX;
+static uint32_t usb_still;
+static bool usb_quiet;
+static uint32_t usb_quiet_times;
+
+static void usb_watch_step(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	uint32_t frame = sys_read32(USB_SERIAL_JTAG_FRAM_NUM_REG) & USB_SERIAL_JTAG_SOF_FRAME_INDEX;
+
+	if (frame == usb_last_frame) {
+		if (!usb_quiet && ++usb_still >= USB_QUIET_POLLS) {
+			usb_quiet = true;
+			usb_quiet_times++;
+			event_add("USB bus quiet (frame %u)", frame);
+		}
+	} else {
+		usb_still = 0;
+		if (usb_quiet) {
+			usb_quiet = false;
+			event_add("USB bus active again");
+			serial_out_line("SAY USB bus active again (it was quiet %u time(s) since start)", usb_quiet_times);
+		}
+		usb_last_frame = frame;
+	}
+	k_work_reschedule(&usb_watch, K_MSEC(USB_POLL_MS));
+}
+
 int main(void)
 {
 	antenna_on();
@@ -455,5 +495,6 @@ int main(void)
 			"OPUS lines");
 	k_work_submit(&advertise_work);
 	siri_remote_start(&remote_sink);
+	k_work_schedule(&usb_watch, K_MSEC(USB_POLL_MS));
 	return 0;
 }
