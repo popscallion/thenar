@@ -57,7 +57,7 @@
 #define TAIL_LIMIT_MS      1000 /* ... or this long after the release, whichever comes first */
 #define PAIRING_FLUSH_MS   1500 /* after a fresh bond, drop the presses the remote buffered during pairing */
 #define RECONNECT_DELAY_MS 2000
-#define PAIR_RSSI_MIN      -60  /* a remote in pairing mode is held next to the board */
+#define PAIR_RSSI_MIN      -70  /* a remote in pairing mode is held near the board */
 #define REJECT_MS          60000
 
 #define MAX_CHRS 24

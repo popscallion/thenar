@@ -25,6 +25,7 @@
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/bluetooth/uuid.h>
 #include <zephyr/device.h>
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/kernel.h>
 #include <zephyr/settings/settings.h>
@@ -401,8 +402,27 @@ static void command_reader(void *a, void *b, void *c)
 
 K_THREAD_DEFINE(command_tid, COMMAND_STACK, command_reader, NULL, NULL, NULL, COMMAND_PRIO, 0, 1000);
 
+/*
+ * Power the XIAO ESP32-C6's antenna switch and select its built-in antenna, before Bluetooth starts. Zephyr's board
+ * code does this only in a late-init hook that an application cannot switch on (just the external-antenna option
+ * selects it). Without it the radio ran on leakage alone: a remote touching the board read -47 to -60 dBm.
+ */
+static void antenna_on(void)
+{
+#if DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(rf_switch))
+	const struct gpio_dt_spec enable = GPIO_DT_SPEC_GET(DT_NODELABEL(rf_switch), enable_gpios);
+	const struct gpio_dt_spec select = GPIO_DT_SPEC_GET(DT_NODELABEL(rf_switch), select_gpios);
+
+	if (gpio_is_ready_dt(&enable) && gpio_is_ready_dt(&select)) {
+		gpio_pin_configure_dt(&enable, GPIO_OUTPUT_ACTIVE);
+		gpio_pin_configure_dt(&select, GPIO_OUTPUT_INACTIVE); /* inactive: the built-in antenna */
+	}
+#endif
+}
+
 int main(void)
 {
+	antenna_on();
 	int err;
 
 	watch_link_init(&serial_sink);
