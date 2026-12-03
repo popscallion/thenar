@@ -299,7 +299,12 @@ static uint8_t on_notify(struct bt_conn *conn, struct bt_gatt_subscribe_params *
 		params->value_handle = 0;
 		return BT_GATT_ITER_STOP;
 	}
-	if (k_uptime_get() < suppress_until) {
+	bool suppressed = k_uptime_get() < suppress_until;
+
+	if (params == &sub_button && length >= 2 && sink != NULL && sink->buttons != NULL) {
+		sink->buttons(sys_get_le16(data), suppressed);
+	}
+	if (suppressed) {
 		return BT_GATT_ITER_CONTINUE;
 	}
 	if (params == &sub_button && length >= 2) {

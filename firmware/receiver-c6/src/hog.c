@@ -20,6 +20,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/usb/class/hid.h>
 
+#include "events.h"
 #include "hog.h"
 
 #define REPORT_ID     1
@@ -128,6 +129,7 @@ static void input_ccc_changed(const struct bt_gatt_attr *attr, uint16_t value)
 	ARG_UNUSED(attr);
 
 	subscribed = value == BT_GATT_CCC_NOTIFY;
+	event_add("keyboard notifications %s", subscribed ? "on" : "off");
 }
 
 static ssize_t write_ctrl_point(struct bt_conn *conn, const struct bt_gatt_attr *attr, const void *buf, uint16_t len,

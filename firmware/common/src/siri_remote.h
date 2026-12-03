@@ -29,6 +29,10 @@ struct siri_remote_sink {
 	void (*clip_end)(uint32_t clip_id);
 	/* A short human-readable note about the remote: connected, paired, ready, a failure. */
 	void (*note)(const char *text);
+	/* Optional (may be NULL): every button report as it arrives, for a log; suppressed when it came in a window
+	 * where reports are dropped (just after pairing).
+	 */
+	void (*buttons)(uint16_t buttons, bool suppressed);
 };
 
 enum siri_remote_state {

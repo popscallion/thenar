@@ -12,8 +12,8 @@
  * its Opus frames going out as "SYN OPUS" lines.
  *
  * Console commands, one a line on the same serial port: "key tap [ms]", "key down", "key up", "tail [ms]", "stats",
- * "remote pair [s]", "remote forget", "remote", "unpair" (forget every bond, the remote's included). Answers come back
- * as "SYN SAY ..." lines.
+ * "events [clear]", "remote pair [s]", "remote forget", "remote", "unpair" (forget every bond, the remote's included).
+ * Answers come back as "SYN SAY ..." lines.
  */
 
 #include <errno.h>
@@ -32,6 +32,7 @@
 #include <zephyr/sys/base64.h>
 
 #include "clip_key.h"
+#include "events.h"
 #include "hog.h"
 #include "serial_out.h"
 #include "siri_remote.h"
@@ -145,6 +146,12 @@ static void remote_clip_end(uint32_t clip_id)
 static void remote_note(const char *text)
 {
 	serial_out_line("SAY remote: %s", text);
+	event_add("remote: %s", text);
+}
+
+static void remote_buttons(uint16_t buttons, bool suppressed)
+{
+	event_add("buttons 0x%04x%s", buttons, suppressed ? " (dropped)" : "");
 }
 
 static const struct siri_remote_sink remote_sink = {
@@ -152,6 +159,7 @@ static const struct siri_remote_sink remote_sink = {
 	.frame = remote_frame,
 	.clip_end = remote_clip_end,
 	.note = remote_note,
+	.buttons = remote_buttons,
 };
 
 static const struct watch_link_sink serial_sink = {
@@ -185,10 +193,12 @@ static void on_connected(struct bt_conn *conn, uint8_t err)
 	}
 	if (err) {
 		serial_out_line("SAY connection failed (0x%02x)", err);
+		event_add("computer link failed (0x%02x)", err);
 		return;
 	}
 	bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
 	serial_out_line("SAY connected %s (%ld of %d)", addr, atomic_inc(&peripherals) + 1, PERIPHERAL_SLOTS);
+	event_add("central connected %s", addr);
 	/* Advertising stops on a connection: keep advertising while there is room for the other central. */
 	k_work_submit(&advertise_work);
 }
@@ -202,6 +212,7 @@ static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 	}
 	bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
 	serial_out_line("SAY disconnected %s (0x%02x)%s", addr, reason, watch_link_is_watch(conn) ? ", the watch" : "");
+	event_add("central disconnected %s (0x%02x)", addr, reason);
 	watch_link_disconnected(conn);
 	atomic_dec(&peripherals);
 }
@@ -353,6 +364,13 @@ static void run_command(char *line)
 			return;
 		}
 		watch_link_inject(packet, len);
+	} else if (strcmp(line, "events") == 0) {
+		if (arg && strcmp(arg, "clear") == 0) {
+			events_clear();
+			serial_out_line("SAY events cleared");
+		} else {
+			events_print();
+		}
 	} else if (strcmp(line, "stats") == 0) {
 		say_stats();
 	} else if (strcmp(line, "remote") == 0) {
@@ -371,8 +389,8 @@ static void run_command(char *line)
 		siri_remote_forget();
 		serial_out_line("SAY unpair: %d", bt_unpair(BT_ID_DEFAULT, BT_ADDR_LE_ANY));
 	} else if (line[0] != '\0') {
-		serial_out_line("SAY commands: key tap [ms], key down, key up, key use f18|ropt, tail [ms], stats, remote "
-				"pair [s], remote forget, remote, unpair, inject <base64>");
+		serial_out_line("SAY commands: key tap [ms], key down, key up, key use f18|ropt, tail [ms], stats, "
+				"events [clear], remote pair [s], remote forget, remote, unpair, inject <base64>");
 	}
 }
 
