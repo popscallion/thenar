@@ -452,10 +452,11 @@ static void host_command(const char *arg)
 }
 
 /* The status line, typed: Cmd+Space opens Raycast or Spotlight on a Mac (Search on an iPhone), then after a pause the
- * line is typed into its search box, never into the document. Lowercase letters, digits and ", %" only (a US layout).
+ * line is typed into its search box, never into the document. Lowercase letters, digits and ", " only (a US layout;
+ * a percent sign set Raycast calculating, and the letters after it were lost).
  */
 #define TYPE_OPEN_MS 600
-#define TYPE_KEY_MS  12
+#define TYPE_KEY_MS  30 /* slower than this, Raycast dropped letters while it redrew its results */
 
 static char type_buf[48];
 static int type_pos = -1; /* -1: idle; 0: Cmd+Space next */
@@ -539,7 +540,7 @@ static void say_status(void)
 	if (r.battery == 0xFF) {
 		snprintf(line, sizeof(line), "remote %s", states[r.state]);
 	} else {
-		snprintf(line, sizeof(line), "remote %u%% %s", r.battery, states[r.state]);
+		snprintf(line, sizeof(line), "remote %u %s", r.battery, states[r.state]);
 	}
 	if (r.paused) {
 		strncat(line, ", paused", sizeof(line) - strlen(line) - 1);

@@ -38,8 +38,8 @@ static const struct touchpad_output *out;
 
 /* Tuning (see touchpad.h). */
 static int gain = 80;
-static int accel = 3;
-static int step = 40;
+static int accel = 2;
+static int step = 55;
 static int angle = 350;
 static int edge = 270;
 static int cx = -340, cy = -400;
@@ -47,8 +47,8 @@ static bool invert;
 static bool off;
 static int min_contact = 18;  /* byte 9 of a finger: below this, a finger hovering near the pad, not touching */
 static bool circle;           /* edge scroll: off, so the whole pad points */
-static int smooth = 50;       /* percent of each new reading taken (100: none) */
-static int deadzone = 4;      /* pointer travel, in pad units, that must add up before the pointer moves */
+static int smooth = 40;       /* percent of each new reading taken (100: none) */
+static int deadzone = 5;      /* pointer travel, in pad units, that must add up before the pointer moves */
 
 /* One touch. */
 static bool touching;
