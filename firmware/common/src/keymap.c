@@ -85,8 +85,8 @@ static const struct state_map map[BUTTONS][2] = {
 	[1] = {REPEAT(KEY(M_CTRL, U_TAB), 500, 400), SWITCHER(KEY(M_GUI, U_TAB))},
 	/* Volume down: previous tab; the app switcher, previous. */
 	[2] = {REPEAT(KEY(M_CTRL | M_SHIFT, U_TAB), 500, 400), SWITCHER(KEY(M_GUI | M_SHIFT, U_TAB))},
-	/* Centre: click; right click. */
-	[3] = {TAP_HOLD(CLICK(1), NONE_ACT), TAP_HOLD(CLICK(2), NONE_ACT)},
+	/* Centre: click, Return; right click, Return. */
+	[3] = {TAP_HOLD(CLICK(1), KEY(0, U_RETURN)), TAP_HOLD(CLICK(2), KEY(0, U_RETURN))},
 	/* Power: Escape, lock screen; close tab or window, the pocket lock. */
 	[4] = {TAP_HOLD(KEY(0, U_ESC), KEY(M_CTRL | M_GUI, U_Q)), TAP_HOLD(KEY(M_GUI, U_W), POCKET)},
 	/* Siri: the dictation key, elsewhere. */

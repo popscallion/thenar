@@ -12,8 +12,8 @@
  * its Opus frames going out as "SYN OPUS" lines.
  *
  * Console commands, one a line on the same serial port: "key tap [ms]", "key down", "key up", "tail [ms]", "stats",
- * "events [clear]", "hid ...", "host [S|all]", "touch log on|off", "remote pair [s]", "remote forget", "remote",
- * "unpair" (forget every bond, the remote's included). Answers come back as "SYN SAY ..." lines.
+ * "events [clear]", "hid ...", "host [S|all]", "touch [log on|off | NAME VALUE]", "remote pair [s]", "remote forget",
+ * "remote", "unpair" (forget every bond, the remote's included). Answers come back as "SYN SAY ..." lines.
  */
 
 #include <errno.h>
@@ -38,6 +38,7 @@
 #include "events.h"
 #include "hog.h"
 #include "keymap.h"
+#include "touchpad.h"
 #include "serial_out.h"
 #include "siri_remote.h"
 #include "watch_link.h"
@@ -179,6 +180,7 @@ static void remote_buttons(uint16_t buttons, bool suppressed)
 	event_add("buttons 0x%04x%s", buttons, suppressed ? " (dropped)" : "");
 	if (!suppressed) {
 		keymap_buttons(buttons);
+		touchpad_buttons(buttons);
 	}
 	if (touch_log) {
 		serial_out_line("SAY btn %lld 0x%04x%s", k_uptime_get(), buttons, suppressed ? " dropped" : "");
@@ -207,6 +209,21 @@ static void map_note(const char *text)
 {
 	event_add("map: %s", text);
 }
+
+static int pad_move(int8_t dx, int8_t dy)
+{
+	return hog_mouse_motion(dx, dy, 0, 0);
+}
+
+static int pad_scroll(int8_t wheel, int8_t pan)
+{
+	return hog_mouse_motion(0, 0, wheel, pan);
+}
+
+static const struct touchpad_output pad_output = {
+	.move = pad_move,
+	.scroll = pad_scroll,
+};
 
 static const struct keymap_output map_output = {
 	.keys = map_keys,
@@ -241,6 +258,7 @@ static void remote_touch(const uint8_t *data, uint16_t len)
 	char hex[2 * 32 + 1];
 	size_t n = MIN(len, 32);
 
+	touchpad_frame(data, len);
 	if (!touch_log) {
 		return;
 	}
@@ -380,6 +398,28 @@ static void start_advertising(struct k_work *work)
 }
 
 /* --- Console commands. ------------------------------------------------------------------------------------------- */
+
+/* "touch": "touch log on|off" prints every touch and button report; "touch NAME VALUE" tunes the touchpad (see
+ * touchpad.h: gain, accel, step, angle, edge, cx, cy, invert, off); "touch" alone shows the tuning.
+ */
+static void touch_command(const char *arg)
+{
+	char tuning[120];
+	char name[12];
+	int value;
+
+	if (arg && strncmp(arg, "log", 3) == 0) {
+		touch_log = strcmp(arg, "log on") == 0;
+		serial_out_line("SAY touch log %s", touch_log ? "on" : "off");
+		return;
+	}
+	if (arg && sscanf(arg, "%11s %d", name, &value) == 2 && touchpad_set(name, value) != 0) {
+		serial_out_line("SAY touch: no such setting or out of range: %s", arg);
+		return;
+	}
+	touchpad_describe(tuning, sizeof(tuning));
+	serial_out_line("SAY touch: %s", tuning);
+}
 
 /* "host": where keys go. "host" says; "host S" sends them to the central in slot S only (kept across restarts);
  * "host all" to every subscribed central.
@@ -591,8 +631,7 @@ static void run_command(char *line)
 	} else if (strcmp(line, "host") == 0) {
 		host_command(arg);
 	} else if (strcmp(line, "touch") == 0) {
-		touch_log = arg && strcmp(arg, "log on") == 0;
-		serial_out_line("SAY touch log %s", touch_log ? "on" : "off");
+		touch_command(arg);
 	} else if (strcmp(line, "hid") == 0) {
 		hid_command(arg);
 	} else if (strcmp(line, "events") == 0) {
@@ -621,8 +660,8 @@ static void run_command(char *line)
 		serial_out_line("SAY unpair: %d", bt_unpair(BT_ID_DEFAULT, BT_ADDR_LE_ANY));
 	} else if (line[0] != '\0') {
 		serial_out_line("SAY commands: key tap [ms], key down, key up, key use f18|ropt, tail [ms], stats, "
-				"events [clear], hid ..., host [S|all], touch log on|off, remote pair [s], remote forget, "
-				"remote, unpair, inject <base64>");
+				"events [clear], hid ..., host [S|all], touch [log on|off | NAME VALUE], remote pair [s], "
+				"remote forget, remote, unpair, inject <base64>");
 	}
 }
 
@@ -736,6 +775,7 @@ int main(void)
 			"OPUS lines");
 	k_work_submit(&advertise_work);
 	keymap_init(&map_output);
+	touchpad_init(&pad_output);
 	siri_remote_start(&remote_sink);
 	k_work_schedule(&usb_watch, K_MSEC(USB_POLL_MS));
 	return 0;
