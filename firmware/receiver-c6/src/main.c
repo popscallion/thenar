@@ -24,6 +24,7 @@
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/bluetooth/uuid.h>
+#include <zephyr/bluetooth/services/bas.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/uart.h>
@@ -225,6 +226,16 @@ static void remote_disconnected(void)
 	keymap_reset();
 }
 
+/* The remote's battery becomes this board's own Battery Service level, which a Mac shows for the keyboard in its
+ * Bluetooth menu: the remote's charge, with nothing installed on the Mac.
+ */
+static void remote_battery(uint8_t percent)
+{
+	bt_bas_set_battery_level(percent);
+	event_add("remote battery %u%%", percent);
+	serial_out_line("SAY remote battery %u%%", percent);
+}
+
 static void remote_touch(const uint8_t *data, uint16_t len)
 {
 	char hex[2 * 32 + 1];
@@ -249,6 +260,7 @@ static const struct siri_remote_sink remote_sink = {
 	.touch = remote_touch,
 	.dictation_allowed = remote_dictation_allowed,
 	.disconnected = remote_disconnected,
+	.battery = remote_battery,
 };
 
 static const struct watch_link_sink serial_sink = {
@@ -409,8 +421,8 @@ static void say_status(void)
 	if (hog_routed(&host)) {
 		bt_addr_le_to_str(&host, addr, sizeof(addr));
 	}
-	serial_out_line("SAY status: remote %s%s, pocket lock %s, USB %s, keys to %s",
-			siri_remote_state_name(r.state), r.paused ? " (paused)" : "",
+	serial_out_line("SAY status: remote %s%s, battery %d%%, pocket lock %s, USB %s, keys to %s",
+			siri_remote_state_name(r.state), r.paused ? " (paused)" : "", r.battery == 0xFF ? -1 : r.battery,
 			keymap_pocket_locked() ? "on" : "off", usb_quiet ? "quiet" : "active", addr);
 	event_add("status asked");
 }

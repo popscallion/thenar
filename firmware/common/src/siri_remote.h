@@ -41,6 +41,8 @@ struct siri_remote_sink {
 	bool (*dictation_allowed)(void);
 	/* Optional (may be NULL): the link to the remote dropped (let go of any keys its buttons were holding). */
 	void (*disconnected)(void);
+	/* Optional (may be NULL): the remote's battery level, read when it is ready and every 10 minutes. */
+	void (*battery)(uint8_t percent);
 };
 
 enum siri_remote_state {
@@ -61,6 +63,7 @@ struct siri_remote_stats {
 	uint32_t bad_frames;
 	uint32_t last_clip_id;
 	bool paused;
+	uint8_t battery; /* percent, as the remote last reported it; 0xFF not known */
 };
 
 /* Set the sink and, if a remote was paired before, start reconnecting to it. Call after bt_enable() and

@@ -83,8 +83,15 @@ func findPort() -> String {
 
 /// Opens the serial port raw: no echo, no line editing, no translation.
 func openPort(_ path: String) -> Int32 {
-    let fd = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK)
+    let fd = tryOpenPort(path)
     guard fd >= 0 else { fail("cannot open \(path): \(String(cString: strerror(errno)))") }
+    return fd
+}
+
+/// Opens the serial port raw, or returns -1 (errno set).
+func tryOpenPort(_ path: String) -> Int32 {
+    let fd = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK)
+    guard fd >= 0 else { return -1 }
     var tio = termios()
     tcgetattr(fd, &tio)
     cfmakeraw(&tio)
@@ -320,7 +327,7 @@ let options = parseOptions()
 let portPath = options.input == nil ? (options.port ?? findPort()) : ""
 
 let player: AudioSink = options.wav.map { WAVSink(path: $0) } ?? Player(deviceName: options.device)
-let fd: Int32
+var fd: Int32
 if let input = options.input {
     fd = open(input, O_RDONLY)
     guard fd >= 0 else { fail("cannot open \(input): \(String(cString: strerror(errno)))") }
@@ -479,7 +486,27 @@ while true {
     let n = read(fd, &chunk, chunk.count)
     if n < 0 {
         if errno == EINTR || errno == EAGAIN { continue }
-        fail("reading \(portPath): \(String(cString: strerror(errno)))")
+        guard options.input == nil, options.inject == nil else {
+            fail("reading \(portPath): \(String(cString: strerror(errno)))")
+        }
+        // The board was unplugged or restarted: wait for it rather than quit, so the helper can stay running.
+        print("the board has gone (\(String(cString: strerror(errno)))): waiting for it to come back")
+        close(fd)
+        pending.removeAll()
+        if clip != nil {
+            print("clip \(clip!.id) cut off by the board going")
+            clip = nil
+        }
+        var next: Int32 = -1
+        while next < 0 {
+            sleep(1)
+            let path = options.port ?? (try? FileManager.default.contentsOfDirectory(atPath: "/dev"))?
+                .filter { $0.hasPrefix("cu.usbmodem") }.sorted().first.map { "/dev/" + $0 } ?? portPath
+            next = tryOpenPort(path)
+        }
+        fd = next
+        print("the board is back")
+        continue
     }
     if n == 0 {
         if options.input != nil { break } // the end of the file, or the FIFO's writer has gone

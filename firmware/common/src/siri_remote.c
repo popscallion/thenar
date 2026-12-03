@@ -347,6 +347,54 @@ static void setup_failed(const char *why)
 	}
 }
 
+/* --- The remote's battery: read by type (its Battery Service's level), when ready and every 10 minutes. ----------- */
+
+#define BATTERY_EVERY_MIN 10
+
+static struct bt_gatt_read_params battery_read;
+static void battery_step(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(battery_work, battery_step);
+
+static uint8_t on_battery(struct bt_conn *conn, uint8_t err, struct bt_gatt_read_params *params, const void *data,
+			  uint16_t length)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(params);
+
+	if (err) {
+		note("battery level not read (ATT 0x%02x)", err);
+		return BT_GATT_ITER_STOP;
+	}
+	if (data && length >= 1) {
+		uint8_t percent = MIN(((const uint8_t *)data)[0], 100);
+
+		if (percent != stats.battery) {
+			stats.battery = percent;
+			if (sink && sink->battery) {
+				sink->battery(percent);
+			}
+		}
+	}
+	return BT_GATT_ITER_STOP;
+}
+
+static void battery_step(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	if (remote_conn && stats.state == SIRI_REMOTE_READY) {
+		memset(&battery_read, 0, sizeof(battery_read));
+		battery_read.func = on_battery;
+		battery_read.handle_count = 0;
+		battery_read.by_uuid.uuid = BT_UUID_BAS_BATTERY_LEVEL;
+		battery_read.by_uuid.start_handle = BT_ATT_FIRST_ATTRIBUTE_HANDLE;
+		battery_read.by_uuid.end_handle = BT_ATT_LAST_ATTRIBUTE_HANDLE;
+		if (bt_gatt_read(remote_conn, &battery_read) != 0) {
+			note("battery level read not sent");
+		}
+	}
+	k_work_reschedule(&battery_work, K_MINUTES(BATTERY_EVERY_MIN));
+}
+
 static void setup_ready(void)
 {
 	struct bt_le_conn_param param = BT_LE_CONN_PARAM_INIT(6, 12, 400, 1500);
@@ -363,6 +411,7 @@ static void setup_ready(void)
 		k_work_cancel_delayable(&pair_window_work);
 	}
 	stats.state = SIRI_REMOTE_READY;
+	k_work_reschedule(&battery_work, K_SECONDS(2));
 	err = bt_conn_le_param_update(remote_conn, &param);
 	note("ready: hold the Siri button to dictate%s", err ? " (low-power link not set)" : "");
 }
@@ -665,6 +714,7 @@ static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 	end_clip();
 	k_mutex_unlock(&lock);
 	k_work_cancel_delayable(&enc_fallback_work);
+	k_work_cancel_delayable(&battery_work);
 	bt_conn_unref(remote_conn);
 	remote_conn = NULL;
 	fresh_bond = false;
@@ -804,6 +854,7 @@ static void pair_window_end(struct k_work *work)
 void siri_remote_start(const struct siri_remote_sink *s)
 {
 	sink = s;
+	stats.battery = 0xFF;
 	stats.paired = have_addr;
 	stats.state = have_addr ? SIRI_REMOTE_CONNECTING : SIRI_REMOTE_NONE;
 	if (have_addr) {
