@@ -43,6 +43,10 @@ static int edge = 270;
 static int cx = -340, cy = -400;
 static bool invert;
 static bool off;
+static int min_size = 60;     /* readings softer than this (size or pressure) are a hovering finger, not a touch */
+static int min_pressure = 40;
+static int smooth = 50;       /* percent of each new reading taken (100: none) */
+static int deadzone = 4;      /* pointer travel, in pad units, that must add up before the pointer moves */
 
 /* One touch. */
 static bool touching;
@@ -50,6 +54,9 @@ static int64_t last_at;
 static int16_t last_x, last_y;
 static int frames;
 static bool edge_touch;
+static int sx, sy;             /* the smoothed position, in hundredths of a pad unit */
+static int moved_x, moved_y;   /* pointer travel since the touch began or the pointer last rested */
+static bool pointer_live;      /* travel has passed the dead zone */
 static int rem_x, rem_y;       /* pointer movement below a pixel, in hundredths */
 static int acc_wheel, acc_pan; /* finger-scroll travel not yet a step */
 static int acc_angle;          /* edge-scroll turn not yet a step, in milliradians */
@@ -73,6 +80,16 @@ static int8_t clamp8(int v)
 
 static void pointer(int dx, int dy)
 {
+	if (!pointer_live) {
+		moved_x += dx;
+		moved_y += dy;
+		if (abs(moved_x) + abs(moved_y) < deadzone) {
+			return;
+		}
+		pointer_live = true;
+		dx = moved_x;
+		dy = moved_y;
+	}
 	int speed = abs(dx) + abs(dy);
 	int g = MIN(gain + accel * speed, 400);
 	int mx = dx * g + rem_x;
@@ -142,7 +159,7 @@ static void edge_scroll(int x, int y)
 static void handle(const struct frame *f)
 {
 	bool new_touch = !touching || f->at - last_at > LIFT_MS;
-	int dx, dy;
+	int x, y, dx, dy;
 
 	if (new_touch) {
 		int ex = f->x - cx, ey = f->y - cy;
@@ -150,28 +167,39 @@ static void handle(const struct frame *f)
 		touching = true;
 		frames = 0;
 		rem_x = rem_y = acc_wheel = acc_pan = acc_angle = 0;
+		moved_x = moved_y = 0;
+		pointer_live = false;
 		edge_touch = ex * ex + ey * ey > edge * edge;
+		sx = f->x * 100;
+		sy = f->y * 100;
 		last_x = f->x;
 		last_y = f->y;
 		last_at = f->at;
 		return;
 	}
-	dx = f->x - last_x;
-	dy = f->y - last_y;
+	/* Smooth: take a share of each new reading, keeping the rest of the last. */
+	sx += (f->x * 100 - sx) * smooth / 100;
+	sy += (f->y * 100 - sy) * smooth / 100;
+	x = sx / 100;
+	y = sy / 100;
+	dx = x - last_x;
+	dy = y - last_y;
 	frames++;
 	if ((atomic_get(&buttons) & REMOTE_SIRI) || keymap_pocket_locked() || off) {
 		/* nothing while dictating or locked */
 	} else if ((atomic_get(&buttons) & BUTTONS_FREEZE) || f->at < freeze_until || frames <= SETTLE_FRAMES) {
-		/* a click pressing through the glass, or the finger landing */
+		/* a click pressing through the glass, or the finger landing: the dead zone applies again after */
+		moved_x = moved_y = 0;
+		pointer_live = false;
 	} else if (keymap_layer_held()) {
 		finger_scroll(dx, dy);
 	} else if (edge_touch) {
-		edge_scroll(f->x, f->y);
+		edge_scroll(x, y);
 	} else {
 		pointer(dx, dy);
 	}
-	last_x = f->x;
-	last_y = f->y;
+	last_x = x;
+	last_y = y;
 	last_at = f->at;
 }
 
@@ -208,6 +236,9 @@ void touchpad_frame(const uint8_t *data, uint16_t len)
 	if (f.size == 0 && f.pressure == 0) {
 		return; /* the empty frame a click shows: not a lift */
 	}
+	if (f.size < min_size || f.pressure < min_pressure) {
+		return; /* a hovering or barely touching finger: not a touch */
+	}
 	if (k_msgq_put(&touch_frames, &f, K_NO_WAIT) == 0) {
 		k_work_submit(&process_work);
 	}
@@ -231,7 +262,8 @@ int touchpad_set(const char *name, int value)
 	} knobs[] = {
 		{"gain", &gain, 10, 1000}, {"accel", &accel, 0, 50}, {"step", &step, 5, 500},
 		{"angle", &angle, 50, 3000}, {"edge", &edge, 0, 2000}, {"cx", &cx, -2048, 2047},
-		{"cy", &cy, -2048, 2047},
+		{"cy", &cy, -2048, 2047}, {"size", &min_size, 0, 255}, {"pressure", &min_pressure, 0, 255},
+		{"smooth", &smooth, 10, 100}, {"deadzone", &deadzone, 0, 100},
 	};
 
 	if (strcmp(name, "invert") == 0) {
@@ -253,6 +285,7 @@ int touchpad_set(const char *name, int value)
 
 void touchpad_describe(char *buf, int len)
 {
-	snprintf(buf, len, "gain %d accel %d step %d angle %d edge %d cx %d cy %d invert %d off %d", gain, accel, step,
-		 angle, edge, cx, cy, invert, off);
+	snprintf(buf, len, "gain %d accel %d step %d angle %d edge %d cx %d cy %d size %d pressure %d smooth %d "
+		 "deadzone %d invert %d off %d", gain, accel, step, angle, edge, cx, cy, min_size, min_pressure, smooth,
+		 deadzone, invert, off);
 }

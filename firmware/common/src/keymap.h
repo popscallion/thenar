@@ -59,8 +59,8 @@ void keymap_reset(void);
 /* Whether Play/Pause is held as the layer (read when Siri goes down: the AI dictation key instead of the usual one). */
 bool keymap_layer_held(void);
 
-/* The pocket lock (layer + Power hold): every button but that chord is ignored, Siri included, until the same chord,
- * keymap_wake() or 30 minutes.
+/* The pocket lock (layer + Power hold): every button but that chord and the status line (layer + TV hold) is
+ * ignored, Siri included, until the same chord, keymap_wake() or 30 minutes.
  */
 bool keymap_pocket_locked(void);
 

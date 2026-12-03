@@ -404,7 +404,7 @@ static void start_advertising(struct k_work *work)
  */
 static void touch_command(const char *arg)
 {
-	char tuning[120];
+	char tuning[200];
 	char name[12];
 	int value;
 
@@ -451,11 +451,82 @@ static void host_command(const char *arg)
 	}
 }
 
+/* The status line, typed: Cmd+Space opens Raycast or Spotlight on a Mac (Search on an iPhone), then after a pause the
+ * line is typed into its search box, never into the document. Lowercase letters, digits and ", %" only (a US layout).
+ */
+#define TYPE_OPEN_MS 600
+#define TYPE_KEY_MS  12
+
+static char type_buf[48];
+static int type_pos = -1; /* -1: idle; 0: Cmd+Space next */
+static void type_step(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(type_work, type_step);
+
+static void tap(uint8_t mods, uint8_t key)
+{
+	if (mods) {
+		hog_keys(mods, 0);
+	}
+	hog_keys(mods, key);
+	if (mods) {
+		hog_keys(mods, 0);
+	}
+	hog_keys(0, 0);
+}
+
+static void type_step(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	if (type_pos < 0) {
+		return;
+	}
+	if (type_pos == 0) {
+		tap(0x08, 0x2C); /* Cmd+Space */
+		type_pos = 1;
+		k_work_reschedule(&type_work, K_MSEC(TYPE_OPEN_MS));
+		return;
+	}
+	char c = type_buf[type_pos - 1];
+
+	if (c == '\0') {
+		type_pos = -1;
+		return;
+	}
+	type_pos++;
+	if (c >= 'a' && c <= 'z') {
+		tap(0, 0x04 + (c - 'a'));
+	} else if (c >= '1' && c <= '9') {
+		tap(0, 0x1E + (c - '1'));
+	} else if (c == '0') {
+		tap(0, 0x27);
+	} else if (c == ' ') {
+		tap(0, 0x2C);
+	} else if (c == ',') {
+		tap(0, 0x36);
+	} else if (c == '%') {
+		tap(0x02, 0x22); /* Shift+5 */
+	}
+	k_work_reschedule(&type_work, K_MSEC(TYPE_KEY_MS));
+}
+
+static void type_status(const char *line)
+{
+	if (type_pos >= 0) {
+		return; /* already typing one */
+	}
+	strncpy(type_buf, line, sizeof(type_buf) - 1);
+	type_buf[sizeof(type_buf) - 1] = '\0';
+	type_pos = 0;
+	k_work_reschedule(&type_work, K_NO_WAIT);
+}
+
 static void say_status(void)
 {
 	struct siri_remote_stats r;
 	char addr[BT_ADDR_LE_STR_LEN] = "all";
 	bt_addr_le_t host;
+	char line[48];
+	static const char *const states[] = {"none", "pairing", "connecting", "setting up", "ready"};
 
 	siri_remote_get_stats(&r);
 	if (hog_routed(&host)) {
@@ -465,6 +536,18 @@ static void say_status(void)
 			siri_remote_state_name(r.state), r.paused ? " (paused)" : "", r.battery == 0xFF ? -1 : r.battery,
 			keymap_pocket_locked() ? "on" : "off", usb_quiet ? "quiet" : "active", addr);
 	event_add("status asked");
+	if (r.battery == 0xFF) {
+		snprintf(line, sizeof(line), "remote %s", states[r.state]);
+	} else {
+		snprintf(line, sizeof(line), "remote %u%% %s", r.battery, states[r.state]);
+	}
+	if (r.paused) {
+		strncat(line, ", paused", sizeof(line) - strlen(line) - 1);
+	}
+	if (keymap_pocket_locked()) {
+		strncat(line, ", lock on", sizeof(line) - strlen(line) - 1);
+	}
+	type_status(line);
 }
 
 /* "hid ..." test sends to one central, by slot: "hid" lists the slots; "hid key S USAGE [MODS] [MS]", "hid fn S [MS]",

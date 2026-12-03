@@ -255,8 +255,8 @@ static void press(int i, int64_t t)
 	if (play_down) {
 		play_used = true;
 	}
-	if (pocket && !(bit == REMOTE_POWER && layer)) {
-		return;
+	if (pocket && !((bit == REMOTE_POWER || bit == REMOTE_TV) && layer)) {
+		return; /* only the chord that ends the lock, and the status line (to see why nothing answers) */
 	}
 	m = &map[i][layer ? 1 : 0];
 	if (m->kind == K_NONE) {

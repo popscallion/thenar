@@ -32,7 +32,10 @@ void touchpad_buttons(uint16_t buttons);
 
 /* Tuning, by name: "gain" and "accel" (pointer, in hundredths), "step" (finger-scroll units a wheel step), "angle"
  * (edge-scroll milliradians a step), "edge" (distance from the centre where a touch scrolls round), "cx" and "cy" (the
- * pad's centre), "invert" (1 reverses both scroll directions), "off" (1 turns the touchpad off). Returns 0, or -EINVAL.
+ * pad's centre), "size" and "pressure" (the softest reading that counts as a touch: below either, a hovering finger),
+ * "smooth" (percent of each new reading taken; 100 is none), "deadzone" (pad units the pointer must travel before it
+ * moves, after a touch lands or a click), "invert" (1 reverses both scroll directions), "off" (1 turns the touchpad
+ * off). Returns 0, or -EINVAL.
  */
 int touchpad_set(const char *name, int value);
 
