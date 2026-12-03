@@ -130,63 +130,90 @@ protocol AudioSink: AnyObject {
     func finish()
 }
 
-/// Plays decoded clips into one output device.
+/// The persistent unique ID macOS keeps for a device, which an audio queue takes to pick its output.
+func deviceUID(_ id: AudioDeviceID) -> String? {
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+    var uid: Unmanaged<CFString>?
+    var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+    guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &uid) == noErr, let uid else { return nil }
+    return uid.takeRetainedValue() as String
+}
+
+/// Plays decoded clips into one output device through an audio queue bound to that device's unique ID. (An
+/// AVAudioEngine told to use BlackHole kept playing through the Mac's speakers.) Silence fills any gap.
 final class Player: AudioSink {
-    let engine = AVAudioEngine()
-    let node = AVAudioPlayerNode()
-    let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
-    let deviceName: String
-    var observer: NSObjectProtocol?
+    static let framesPerBuffer = 320 // 20 ms at 16 kHz
+    private var queue: AudioQueueRef?
+    private var fifo = [Int16]()
+    private var readIndex = 0
+    private let lock = NSLock()
 
     init(deviceName: String) {
-        self.deviceName = deviceName
-        engine.attach(node)
-        do {
-            try engine.connectNode(node, to: engine.mainMixerNode, format: format)
-        } catch {
-            fail("audio engine: \(error.localizedDescription)")
+        guard let device = outputDevice(named: deviceName), let uid = deviceUID(device) else {
+            fail("no audio device named \"\(deviceName)\": is it installed? (--list shows them; --device picks one)")
         }
-        start()
-        // The engine falls back to the Mac's default output whenever the audio or Bluetooth configuration changes (a
-        // device connecting, a keyboard pairing) and stops; bind it to the chosen device again and restart it.
-        observer = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { [weak self] _ in
-            guard let self else { return }
-            print("audio configuration changed: playing into \"\(self.deviceName)\" again")
-            self.start()
+        var format = AudioStreamBasicDescription(
+            mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+            mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2, mChannelsPerFrame: 1, mBitsPerChannel: 16,
+            mReserved: 0)
+        var created: AudioQueueRef?
+        var status = AudioQueueNewOutput(
+            &format,
+            { user, queue, buffer in
+                Unmanaged<Player>.fromOpaque(user!).takeUnretainedValue().fill(buffer)
+                AudioQueueEnqueueBuffer(queue, buffer, 0, nil)
+            },
+            Unmanaged.passUnretained(self).toOpaque(), nil, nil, 0, &created)
+        guard status == noErr, let created else { fail("cannot create an audio queue (\(status))") }
+        queue = created
+        let uidString = uid as CFString
+        var target = Unmanaged.passUnretained(uidString) // the API takes a CFStringRef by address
+        status = AudioQueueSetProperty(
+            created, kAudioQueueProperty_CurrentDevice, &target, UInt32(MemoryLayout<Unmanaged<CFString>>.size))
+        withExtendedLifetime(uidString) {}
+        guard status == noErr else { fail("cannot send audio to \"\(deviceName)\" (\(status))") }
+        for _ in 0..<3 {
+            var buffer: AudioQueueBufferRef?
+            AudioQueueAllocateBuffer(created, UInt32(Self.framesPerBuffer * 2), &buffer)
+            if let buffer {
+                fill(buffer)
+                AudioQueueEnqueueBuffer(created, buffer, 0, nil)
+            }
+        }
+        status = AudioQueueStart(created, nil)
+        guard status == noErr else { fail("cannot start the audio queue (\(status))") }
+        // Read back where the queue plays, so the start-up line reports the device in use, not the one asked for.
+        var current: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        if AudioQueueGetProperty(created, kAudioQueueProperty_CurrentDevice, &current, &size) == noErr, let current {
+            let inUse = current.takeRetainedValue() as String
+            print("audio queue plays into device \(inUse)" + (inUse == uid ? "" : " (asked for \(uid))"))
         }
     }
 
-    /// Points the engine's output at the chosen device and (re)starts it.
-    func start() {
-        guard var device = outputDevice(named: deviceName) else {
-            fail("no audio device named \"\(deviceName)\": is it installed? (--list shows them; --device picks one)")
+    /// The queue's callback: the next 20 ms of samples, or silence for whatever is missing.
+    func fill(_ buffer: AudioQueueBufferRef) {
+        let out = buffer.pointee.mAudioData.assumingMemoryBound(to: Int16.self)
+        lock.lock()
+        let take = min(fifo.count - readIndex, Self.framesPerBuffer)
+        for i in 0..<take { out[i] = fifo[readIndex + i] }
+        readIndex += take
+        if readIndex > 16_000 {
+            fifo.removeFirst(readIndex)
+            readIndex = 0
         }
-        engine.stop()
-        let status: OSStatus = engine.outputNode.withAudioUnit { unit in
-            guard let unit = copy unit else { return kAudioUnitErr_Uninitialized }
-            return AudioUnitSetProperty(
-                unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device,
-                UInt32(MemoryLayout<AudioDeviceID>.size))
-        }
-        guard status == noErr else { fail("cannot send audio to \"\(deviceName)\" (\(status))") }
-        do {
-            try engine.start()
-            try node.playAudio()
-        } catch {
-            fail("audio engine: \(error.localizedDescription)")
-        }
+        lock.unlock()
+        for i in take..<Self.framesPerBuffer { out[i] = 0 }
+        buffer.pointee.mAudioDataByteSize = UInt32(Self.framesPerBuffer * 2)
     }
 
     func play(_ samples: [Int16]) {
-        guard !samples.isEmpty,
-            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count))
-        else { return }
-        buffer.frameLength = AVAudioFrameCount(samples.count)
-        let out = buffer.floatChannelData![0]
-        for (i, s) in samples.enumerated() { out[i] = Float(s) / 32768 }
-        node.scheduleBuffer(buffer)
+        lock.lock()
+        fifo.append(contentsOf: samples)
+        lock.unlock()
     }
 
     func finish() {}
