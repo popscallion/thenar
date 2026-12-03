@@ -250,6 +250,63 @@ BT_GATT_SERVICE_DEFINE(hog_svc,
 			       write_ctrl_point, &ctrl_point),
 );
 
+/* The centrals connected to this board's keyboard (the computer, a phone, the watch), and the one keys go to. */
+#define PEERS 2
+
+static struct bt_conn *peers[PEERS];
+static bt_addr_le_t route;
+static bool routed;
+
+void hog_route(const bt_addr_le_t *addr)
+{
+	routed = addr != NULL;
+	if (addr) {
+		route = *addr;
+	}
+}
+
+bool hog_routed(bt_addr_le_t *addr)
+{
+	if (routed && addr) {
+		*addr = route;
+	}
+	return routed;
+}
+
+/* To the routed central only, if one is set (an error if it is not connected: never to another device instead), else
+ * to every connection subscribed to the report.
+ */
+static int notify_routed(int attr, const void *data, uint16_t len)
+{
+	if (!routed) {
+		return bt_gatt_notify(NULL, &hog_svc.attrs[attr], data, len);
+	}
+	for (int i = 0; i < PEERS; i++) {
+		if (peers[i] && bt_addr_le_eq(bt_conn_get_dst(peers[i]), &route)) {
+			return bt_gatt_notify(peers[i], &hog_svc.attrs[attr], data, len);
+		}
+	}
+	return -ENOTCONN;
+}
+
+/* The keyboard report is two parts OR'd together: the keymap's (map_mods, map_key) and the dictation key (held), so
+ * neither can release the other. Call with report_lock held.
+ */
+static uint8_t map_mods, map_key;
+
+static void compose(uint8_t *copy)
+{
+	memset(report, 0, sizeof(report));
+	report[0] = map_mods;
+	report[REPORT_KEY1] = map_key;
+	if (held >= KEY_MODIFIER_FIRST && held <= KEY_MODIFIER_LAST) {
+		report[0] |= BIT(held - KEY_MODIFIER_FIRST); /* a lone modifier, such as Right Option */
+	} else if (held) {
+		report[map_key ? REPORT_KEY1 + 1 : REPORT_KEY1] = held;
+	}
+	memcpy(copy, report, REPORT_SIZE);
+}
+
 int hog_key(uint8_t usage, bool down)
 {
 	uint8_t copy[REPORT_SIZE];
@@ -264,17 +321,32 @@ int hog_key(uint8_t usage, bool down)
 	} else if (held == usage) {
 		held = 0;
 	}
-	memset(report, 0, sizeof(report));
-	if (held >= KEY_MODIFIER_FIRST && held <= KEY_MODIFIER_LAST) {
-		report[0] = BIT(held - KEY_MODIFIER_FIRST); /* a lone modifier, such as Right Option */
-	} else {
-		report[REPORT_KEY1] = held;
-	}
-	memcpy(copy, report, sizeof(copy));
+	compose(copy);
 	k_mutex_unlock(&report_lock);
-	/* NULL: to every connection subscribed to the report, which is only the computer, never the watch. */
-	err = bt_gatt_notify(NULL, &hog_svc.attrs[INPUT_REPORT_ATTR], copy, sizeof(copy));
+	err = notify_routed(INPUT_REPORT_ATTR, copy, sizeof(copy));
 	return err;
+}
+
+int hog_keys(uint8_t modifiers, uint8_t key)
+{
+	uint8_t copy[REPORT_SIZE];
+
+	if (!subscribed) {
+		return -EAGAIN;
+	}
+	k_mutex_lock(&report_lock, K_FOREVER);
+	map_mods = modifiers;
+	map_key = key;
+	compose(copy);
+	k_mutex_unlock(&report_lock);
+	return notify_routed(INPUT_REPORT_ATTR, copy, sizeof(copy));
+}
+
+int hog_mouse(uint8_t buttons)
+{
+	uint8_t r[MOUSE_SIZE] = {buttons};
+
+	return notify_routed(MOUSE_REPORT_ATTR, r, sizeof(r));
 }
 
 bool hog_subscribed(void)
@@ -288,10 +360,6 @@ uint8_t hog_held(void)
 }
 
 /* --- Test sends to one central. -------------------------------------------------------------------------------- */
-
-#define PEERS 2
-
-static struct bt_conn *peers[PEERS];
 
 static void peer_connected(struct bt_conn *conn, uint8_t err)
 {

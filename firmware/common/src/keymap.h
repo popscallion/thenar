@@ -1,0 +1,70 @@
+/*
+ * Copyright (c) 2026 The syndactyl authors
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The Siri Remote's buttons as keys. Every button but Siri has four states: tap, hold, and the same two while
+ * Play/Pause is held (the layer). Play/Pause alone, tapped, is Return. Siri is the dictation key and lives in
+ * siri_remote.c and clip_key.c; while it is down, or while the dictation key is still held for its tail, every other
+ * button is ignored (the dictation key is a modifier: Back would become a word or line delete).
+ *
+ * The map is the Mac's, fixed in keymap.c for now. Safety: everything is released when keymap_reset() is called
+ * (pause, a lost link), repeats stop after 10 s, the app switcher lets go of Command after 10 s, and while it holds
+ * Command only the ring's left and right do anything.
+ */
+
+#ifndef SYNDACTYL_KEYMAP_H_
+#define SYNDACTYL_KEYMAP_H_
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* The remote's button bits (report 0xFB). */
+#define REMOTE_TV     0x0001
+#define REMOTE_VOL_UP 0x0002
+#define REMOTE_VOL_DN 0x0004
+#define REMOTE_CENTRE 0x0008
+#define REMOTE_POWER  0x0010
+#define REMOTE_SIRI   0x0020
+#define REMOTE_BACK   0x0040
+#define REMOTE_MUTE   0x0080
+#define REMOTE_PLAY   0x0100
+#define REMOTE_UP     0x0200
+#define REMOTE_RIGHT  0x0400
+#define REMOTE_DOWN   0x0800
+#define REMOTE_LEFT   0x1000
+
+struct keymap_output {
+	/* Send one keyboard report: modifier bits (Left Control 0x01 ... Right GUI 0x80) and one key (0 for none). */
+	int (*keys)(uint8_t modifiers, uint8_t key);
+	/* Send one mouse report: button bits (1 left, 2 right). */
+	int (*mouse)(uint8_t buttons);
+	/* Whether the dictation key is down (a clip, or its tail): every button is ignored meanwhile. */
+	bool (*dictation_down)(void);
+	/* Show the status line (layer + TV hold). */
+	void (*status)(void);
+	/* A short note for the log: an action taken, the pocket lock. */
+	void (*note)(const char *text);
+};
+
+void keymap_init(const struct keymap_output *out);
+
+/* A button report from the remote (any thread). */
+void keymap_buttons(uint16_t buttons);
+
+/* Let go of everything: keys, repeats, the app switcher, a half-pressed Play/Pause. Buttons still held count again
+ * only once released.
+ */
+void keymap_reset(void);
+
+/* Whether Play/Pause is held as the layer (read when Siri goes down: the AI dictation key instead of the usual one). */
+bool keymap_layer_held(void);
+
+/* The pocket lock (layer + Power hold): every button but that chord is ignored, Siri included, until the same chord,
+ * keymap_wake() or 30 minutes.
+ */
+bool keymap_pocket_locked(void);
+
+/* The computer woke (its USB bus came back): the pocket lock ends. */
+void keymap_wake(void);
+
+#endif

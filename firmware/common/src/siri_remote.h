@@ -37,6 +37,10 @@ struct siri_remote_sink {
 	 * paused.
 	 */
 	void (*touch)(const uint8_t *data, uint16_t len);
+	/* Optional (may be NULL): asked when the Siri button goes down; false and the press is ignored (a pocket lock). */
+	bool (*dictation_allowed)(void);
+	/* Optional (may be NULL): the link to the remote dropped (let go of any keys its buttons were holding). */
+	void (*disconnected)(void);
 };
 
 enum siri_remote_state {

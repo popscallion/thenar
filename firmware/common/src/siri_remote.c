@@ -233,6 +233,11 @@ static void on_buttons(uint16_t buttons)
 
 	k_mutex_lock(&lock, K_FOREVER);
 	stats.buttons = buttons;
+	if (down && !siri_down && sink->dictation_allowed && !sink->dictation_allowed()) {
+		k_mutex_unlock(&lock);
+		note("Siri ignored: the pocket lock is on");
+		return;
+	}
 	if (down && !siri_down) {
 		end_clip(); /* a clip still in its tail ends here */
 		siri_down = true;
@@ -664,6 +669,9 @@ static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 	remote_conn = NULL;
 	fresh_bond = false;
 	note("disconnected (0x%02x)", reason);
+	if (sink && sink->disconnected) {
+		sink->disconnected();
+	}
 	if (pairing) {
 		resume_pairing_scan();
 		return;

@@ -12,8 +12,8 @@
  * its Opus frames going out as "SYN OPUS" lines.
  *
  * Console commands, one a line on the same serial port: "key tap [ms]", "key down", "key up", "tail [ms]", "stats",
- * "events [clear]", "hid ...", "touch log on|off", "remote pair [s]", "remote forget", "remote", "unpair" (forget every
- * bond, the remote's included). Answers come back as "SYN SAY ..." lines.
+ * "events [clear]", "hid ...", "host [S|all]", "touch log on|off", "remote pair [s]", "remote forget", "remote",
+ * "unpair" (forget every bond, the remote's included). Answers come back as "SYN SAY ..." lines.
  */
 
 #include <errno.h>
@@ -36,6 +36,7 @@
 #include "clip_key.h"
 #include "events.h"
 #include "hog.h"
+#include "keymap.h"
 #include "serial_out.h"
 #include "siri_remote.h"
 #include "watch_link.h"
@@ -107,6 +108,14 @@ static int key_setting_set(const char *name, size_t len, settings_read_cb read_c
 {
 	uint8_t value;
 
+	if (strcmp(name, "host") == 0) {
+		bt_addr_le_t host;
+
+		if (len == sizeof(host) && read_cb(cb_arg, &host, sizeof(host)) == sizeof(host)) {
+			hog_route(&host);
+		}
+		return 0;
+	}
 	if (strcmp(name, "key") != 0 || len != sizeof(value) || read_cb(cb_arg, &value, sizeof(value)) != sizeof(value)) {
 		return -ENOENT;
 	}
@@ -118,9 +127,17 @@ static int key_setting_set(const char *name, size_t len, settings_read_cb read_c
 
 SETTINGS_STATIC_HANDLER_DEFINE(syndactyl, "syndactyl", NULL, key_setting_set, NULL, NULL);
 
+/* The key this clip holds: Right Command (Raycast's dictate-to-AI) when Play/Pause was held as the layer at the press,
+ * else the dictation key.
+ */
+static uint8_t clip_usage;
+
 static int sink_key(bool down)
 {
-	int err = hog_key(dictation_key, down);
+	if (down) {
+		clip_usage = keymap_layer_held() ? KEY_RIGHT_GUI : dictation_key;
+	}
+	int err = hog_key(clip_usage ? clip_usage : dictation_key, down);
 
 	if (err) {
 		serial_out_line("SAY key %s not sent (%d): is a computer paired and connected?", down ? "down" : "up", err);
@@ -159,9 +176,53 @@ static bool touch_log;
 static void remote_buttons(uint16_t buttons, bool suppressed)
 {
 	event_add("buttons 0x%04x%s", buttons, suppressed ? " (dropped)" : "");
+	if (!suppressed) {
+		keymap_buttons(buttons);
+	}
 	if (touch_log) {
 		serial_out_line("SAY btn %lld 0x%04x%s", k_uptime_get(), buttons, suppressed ? " dropped" : "");
 	}
+}
+
+static void say_status(void);
+static bool usb_quiet; /* the USB bus is quiet (see the USB watch below) */
+
+static int map_keys(uint8_t modifiers, uint8_t key)
+{
+	return hog_keys(modifiers, key);
+}
+
+static int map_mouse(uint8_t buttons)
+{
+	return hog_mouse(buttons);
+}
+
+static bool map_dictation_down(void)
+{
+	return hog_held() != 0;
+}
+
+static void map_note(const char *text)
+{
+	event_add("map: %s", text);
+}
+
+static const struct keymap_output map_output = {
+	.keys = map_keys,
+	.mouse = map_mouse,
+	.dictation_down = map_dictation_down,
+	.status = say_status,
+	.note = map_note,
+};
+
+static bool remote_dictation_allowed(void)
+{
+	return !keymap_pocket_locked();
+}
+
+static void remote_disconnected(void)
+{
+	keymap_reset();
 }
 
 static void remote_touch(const uint8_t *data, uint16_t len)
@@ -186,6 +247,8 @@ static const struct siri_remote_sink remote_sink = {
 	.note = remote_note,
 	.buttons = remote_buttons,
 	.touch = remote_touch,
+	.dictation_allowed = remote_dictation_allowed,
+	.disconnected = remote_disconnected,
 };
 
 static const struct watch_link_sink serial_sink = {
@@ -239,6 +302,7 @@ static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 	bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
 	serial_out_line("SAY disconnected %s (0x%02x)%s", addr, reason, watch_link_is_watch(conn) ? ", the watch" : "");
 	event_add("central disconnected %s (0x%02x)", addr, reason);
+	keymap_reset();
 	watch_link_disconnected(conn);
 	atomic_dec(&peripherals);
 }
@@ -304,6 +368,52 @@ static void start_advertising(struct k_work *work)
 }
 
 /* --- Console commands. ------------------------------------------------------------------------------------------- */
+
+/* "host": where keys go. "host" says; "host S" sends them to the central in slot S only (kept across restarts);
+ * "host all" to every subscribed central.
+ */
+static void host_command(const char *arg)
+{
+	char addr[BT_ADDR_LE_STR_LEN];
+	bt_addr_le_t host;
+
+	if (arg && strcmp(arg, "all") == 0) {
+		hog_route(NULL);
+		settings_delete("syndactyl/host");
+	} else if (arg) {
+		struct bt_conn *conn = hog_peer(atoi(arg));
+
+		if (conn == NULL) {
+			serial_out_line("SAY host: no central in slot %s", arg);
+			return;
+		}
+		host = *bt_conn_get_dst(conn);
+		hog_route(&host);
+		settings_save_one("syndactyl/host", &host, sizeof(host));
+	}
+	if (hog_routed(&host)) {
+		bt_addr_le_to_str(&host, addr, sizeof(addr));
+		serial_out_line("SAY host: keys go to %s only", addr);
+	} else {
+		serial_out_line("SAY host: keys go to every subscribed central");
+	}
+}
+
+static void say_status(void)
+{
+	struct siri_remote_stats r;
+	char addr[BT_ADDR_LE_STR_LEN] = "all";
+	bt_addr_le_t host;
+
+	siri_remote_get_stats(&r);
+	if (hog_routed(&host)) {
+		bt_addr_le_to_str(&host, addr, sizeof(addr));
+	}
+	serial_out_line("SAY status: remote %s%s, pocket lock %s, USB %s, keys to %s",
+			siri_remote_state_name(r.state), r.paused ? " (paused)" : "",
+			keymap_pocket_locked() ? "on" : "off", usb_quiet ? "quiet" : "active", addr);
+	event_add("status asked");
+}
 
 /* "hid ..." test sends to one central, by slot: "hid" lists the slots; "hid key S USAGE [MODS] [MS]", "hid fn S [MS]",
  * "hid cons S USAGE [MS]", "hid click S [BUTTON]", "hid move S X Y", "hid scroll S N" (numbers in hex where they are
@@ -466,6 +576,8 @@ static void run_command(char *line)
 			return;
 		}
 		watch_link_inject(packet, len);
+	} else if (strcmp(line, "host") == 0) {
+		host_command(arg);
 	} else if (strcmp(line, "touch") == 0) {
 		touch_log = arg && strcmp(arg, "log on") == 0;
 		serial_out_line("SAY touch log %s", touch_log ? "on" : "off");
@@ -497,8 +609,8 @@ static void run_command(char *line)
 		serial_out_line("SAY unpair: %d", bt_unpair(BT_ID_DEFAULT, BT_ADDR_LE_ANY));
 	} else if (line[0] != '\0') {
 		serial_out_line("SAY commands: key tap [ms], key down, key up, key use f18|ropt, tail [ms], stats, "
-				"events [clear], hid ..., touch log on|off, remote pair [s], remote forget, remote, unpair, "
-				"inject <base64>");
+				"events [clear], hid ..., host [S|all], touch log on|off, remote pair [s], remote forget, "
+				"remote, unpair, inject <base64>");
 	}
 }
 
@@ -560,7 +672,6 @@ static void usb_watch_step(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(usb_watch, usb_watch_step);
 static uint32_t usb_last_frame = UINT32_MAX;
 static uint32_t usb_still;
-static bool usb_quiet;
 static bool usb_seen_active;
 static uint32_t usb_quiet_times;
 
@@ -576,6 +687,7 @@ static void usb_watch_step(struct k_work *work)
 			event_add("USB bus quiet (frame %u)", frame);
 			if (usb_seen_active) {
 				siri_remote_set_paused(true);
+				keymap_reset();
 			}
 		}
 	} else {
@@ -587,6 +699,7 @@ static void usb_watch_step(struct k_work *work)
 			usb_quiet = false;
 			event_add("USB bus active again");
 			siri_remote_set_paused(false);
+			keymap_wake();
 			serial_out_line("SAY USB bus active again (it was quiet %u time(s) since start)", usb_quiet_times);
 		}
 		usb_last_frame = frame;
@@ -610,6 +723,7 @@ int main(void)
 	serial_out_line("SAY receiver C6 up: Bluetooth keyboard (F18), watch link, Siri Remote; audio as SYN AUD and SYN "
 			"OPUS lines");
 	k_work_submit(&advertise_work);
+	keymap_init(&map_output);
 	siri_remote_start(&remote_sink);
 	k_work_schedule(&usb_watch, K_MSEC(USB_POLL_MS));
 	return 0;
