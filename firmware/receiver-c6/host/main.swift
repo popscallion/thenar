@@ -135,11 +135,35 @@ final class Player: AudioSink {
     let engine = AVAudioEngine()
     let node = AVAudioPlayerNode()
     let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
+    let deviceName: String
+    var observer: NSObjectProtocol?
 
     init(deviceName: String) {
+        self.deviceName = deviceName
+        engine.attach(node)
+        do {
+            try engine.connectNode(node, to: engine.mainMixerNode, format: format)
+        } catch {
+            fail("audio engine: \(error.localizedDescription)")
+        }
+        start()
+        // The engine falls back to the Mac's default output whenever the audio or Bluetooth configuration changes (a
+        // device connecting, a keyboard pairing) and stops; bind it to the chosen device again and restart it.
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            print("audio configuration changed: playing into \"\(self.deviceName)\" again")
+            self.start()
+        }
+    }
+
+    /// Points the engine's output at the chosen device and (re)starts it.
+    func start() {
         guard var device = outputDevice(named: deviceName) else {
             fail("no audio device named \"\(deviceName)\": is it installed? (--list shows them; --device picks one)")
         }
+        engine.stop()
         let status: OSStatus = engine.outputNode.withAudioUnit { unit in
             guard let unit = copy unit else { return kAudioUnitErr_Uninitialized }
             return AudioUnitSetProperty(
@@ -147,9 +171,7 @@ final class Player: AudioSink {
                 UInt32(MemoryLayout<AudioDeviceID>.size))
         }
         guard status == noErr else { fail("cannot send audio to \"\(deviceName)\" (\(status))") }
-        engine.attach(node)
         do {
-            try engine.connectNode(node, to: engine.mainMixerNode, format: format)
             try engine.start()
             try node.playAudio()
         } catch {
