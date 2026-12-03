@@ -11,6 +11,10 @@
 //   syndactyl-c6-bridge --list        (the audio devices it can play into)
 //   syndactyl-c6-bridge --input FILE [--wav OUT.wav]   (read board lines from a file or FIFO instead of a port; with
 //                                                       --wav, write the audio to a file instead of playing it)
+//   syndactyl-c6-bridge [PORT] --inject AUDIO   (a test of the whole receiver with no handheld: the recording goes to the
+//                                                board as watch packets, which the board handles as if the watch had
+//                                                sent them, pressing its key; the audio comes back and plays as usual,
+//                                                and the tool exits once that clip has played)
 //
 // PORT defaults to the one /dev/cu.usbmodem* there is.
 
@@ -26,6 +30,7 @@ struct Options {
     var verbose = false
     var input: String?
     var wav: String?
+    var inject: String?
 }
 
 func parseOptions() -> Options {
@@ -44,11 +49,14 @@ func parseOptions() -> Options {
         case "--wav":
             guard let path = args.popFirst() else { fail("--wav needs a file") }
             options.wav = path
+        case "--inject":
+            guard let path = args.popFirst() else { fail("--inject needs an audio file") }
+            options.inject = path
         case "--list":
             for (_, name) in audioDevices() { print(name) }
             exit(0)
         case "-h", "--help":
-            print("usage: syndactyl-c6-bridge [PORT] [--device NAME] [--verbose] | --list | --input FILE [--wav OUT.wav]")
+            print("usage: syndactyl-c6-bridge [PORT] [--device NAME] [--verbose] [--inject AUDIO] | --list | --input FILE [--wav OUT.wav]")
             exit(0)
         default:
             if arg.hasPrefix("-") { fail("unknown option: \(arg)") }
@@ -264,6 +272,60 @@ if let input = options.input {
 }
 let opus = OpusDecoder()
 
+/// Reads an audio file as 16 kHz mono 16-bit samples, whatever its own format.
+func loadSamples(_ path: String) -> [Int16] {
+    guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)),
+        let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 1, interleaved: true),
+        let converter = AVAudioConverter(from: file.processingFormat, to: target),
+        let input = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))
+    else { fail("cannot read \(path) as audio") }
+    do { try file.read(into: input) } catch { fail("cannot read \(path): \(error.localizedDescription)") }
+    let capacity = AVAudioFrameCount(Double(input.frameLength) * sampleRate / file.processingFormat.sampleRate) + 1024
+    guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { fail("out of memory") }
+    var given = false
+    var error: NSError?
+    _ = converter.convert(to: output, error: &error) { _, status in
+        if given { status.pointee = .endOfStream; return nil }
+        given = true
+        status.pointee = .haveData
+        return input
+    }
+    guard error == nil, let channel = output.int16ChannelData else { fail("cannot convert \(path) to 16 kHz mono") }
+    return Array(UnsafeBufferPointer(start: channel[0], count: Int(output.frameLength)))
+}
+
+/// Sends a recording to the board as watch packets (watch/Shared/LinkProtocol.swift): START, AUDIO every 20 ms in real
+/// time, STOP. The board answers as it would to the watch.
+func inject(_ samples: [Int16], to fd: Int32) {
+    var sequence: UInt16 = 0
+    func send(_ type: UInt8, _ payload: [UInt8]) {
+        var packet: [UInt8] = [type, UInt8(sequence & 0xFF), UInt8(sequence >> 8)]
+        packet += payload
+        sequence &+= 1
+        let line = Array(("inject " + Data(packet).base64EncodedString() + "\n").utf8)
+        _ = line.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+    }
+    func le32(_ v: UInt32) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v >> 16 & 0xFF), UInt8(v >> 24)] }
+    let clipID = UInt32.random(in: 1...999_999)
+    let perPacket = 320 // 20 ms at 16 kHz: 160 bytes of codes
+    send(0x01, le32(clipID) + le32(UInt32(sampleRate)) + [1])
+    var encoder = IMAADPCM.Encoder()
+    var index = 0
+    var next = DispatchTime.now()
+    while index < samples.count {
+        let end = min(index + perPacket, samples.count)
+        let state = encoder.state
+        let predictor = UInt16(bitPattern: Int16(clamping: state.predictor))
+        let codes = encoder.encode(samples[index..<end])
+        send(0x02, [UInt8(predictor & 0xFF), UInt8(predictor >> 8), UInt8(state.index), 0] + codes)
+        index = end
+        next = next + .milliseconds(20)
+        let wait = Int64(next.uptimeNanoseconds) - Int64(DispatchTime.now().uptimeNanoseconds)
+        if wait > 0 { usleep(UInt32(wait / 1000)) }
+    }
+    send(0x03, le32(clipID) + le32(UInt32(samples.count)) + [0])
+}
+
 var clip: Clip?
 
 func handle(_ line: String) {
@@ -323,6 +385,8 @@ func handle(_ line: String) {
                 c.id, c.opus ? "Opus" : "ADPCM", seconds, c.packets, c.gaps, Double(c.gapSamples) / sampleRate, c.bad))
         }
         clip = nil
+        // An injected clip has come back: exit once its audio has had time to play (reads may block, so not in the loop).
+        if options.inject != nil { DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { exit(0) } }
     case "SAY":
         print("board: \(fields.dropFirst().joined(separator: " "))")
     default:
@@ -330,8 +394,18 @@ func handle(_ line: String) {
     }
 }
 
+if let path = options.inject {
+    guard options.input == nil else { fail("--inject needs the board's port, not --input") }
+    let samples = loadSamples(path)
+    print(String(format: "injecting %.2f s of %@ as watch packets", Double(samples.count) / sampleRate, path))
+    Thread {
+        usleep(500_000)
+        inject(samples, to: fd)
+    }.start()
+}
+
 // Standard input goes to the board, a line at a time.
-if options.input == nil {
+if options.input == nil && options.inject == nil {
     Thread {
         while let line = readLine() {
             let bytes = Array((line + "\n").utf8)

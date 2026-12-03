@@ -28,6 +28,7 @@
 #include <zephyr/drivers/uart.h>
 #include <zephyr/kernel.h>
 #include <zephyr/settings/settings.h>
+#include <zephyr/sys/base64.h>
 
 #include "clip_key.h"
 #include "hog.h"
@@ -37,7 +38,7 @@
 
 #define COMMAND_STACK 2048
 #define COMMAND_PRIO  7
-#define COMMAND_MAX   64
+#define COMMAND_MAX   512 /* room for an injected packet: "inject" and its base64 */
 
 /* The centrals this board serves as a peripheral: the watch and the computer. Its own connection to a Siri Remote,
  * as central, does not count against them.
@@ -87,9 +88,35 @@ static void sink_clip_end(uint32_t clip_id)
 	serial_out_line("STOP %u", clip_id);
 }
 
+/*
+ * The dictation key: F18 or Right Option (a lone modifier), chosen with "key use" and kept across restarts. F18 until
+ * the dictation app's shortcut moves back to Right Option.
+ */
+static uint8_t dictation_key = KEY_F18;
+
+static const char *key_name(uint8_t usage)
+{
+	return usage == KEY_RIGHT_ALT ? "Right Option" : "F18";
+}
+
+static int key_setting_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg)
+{
+	uint8_t value;
+
+	if (strcmp(name, "key") != 0 || len != sizeof(value) || read_cb(cb_arg, &value, sizeof(value)) != sizeof(value)) {
+		return -ENOENT;
+	}
+	if (value == KEY_F18 || value == KEY_RIGHT_ALT) {
+		dictation_key = value;
+	}
+	return 0;
+}
+
+SETTINGS_STATIC_HANDLER_DEFINE(syndactyl, "syndactyl", NULL, key_setting_set, NULL, NULL);
+
 static int sink_key(bool down)
 {
-	int err = hog_key(KEY_F18, down);
+	int err = hog_key(dictation_key, down);
 
 	if (err) {
 		serial_out_line("SAY key %s not sent (%d): is a computer paired and connected?", down ? "down" : "up", err);
@@ -255,9 +282,9 @@ static void say_stats(void)
 	struct watch_link_stats w;
 
 	watch_link_get_stats(&w);
-	serial_out_line("SAY centrals %ld of %d, keyboard %s, key %s, tail %u ms", atomic_get(&peripherals),
-			PERIPHERAL_SLOTS, hog_subscribed() ? "subscribed" : "not subscribed",
-			hog_held() ? "F18 down" : "up", clip_key_tail_ms());
+	serial_out_line("SAY centrals %ld of %d, keyboard %s, key %s %s, tail %u ms", atomic_get(&peripherals),
+			PERIPHERAL_SLOTS, hog_subscribed() ? "subscribed" : "not subscribed", key_name(dictation_key),
+			hog_held() ? "down" : "up", clip_key_tail_ms());
 	serial_out_line("SAY watch: packets %u, lost %u, bad %u, clips %u (last %u), test bytes %u; serial dropped %u",
 			w.packets, w.lost, w.bad_packets, w.clips, w.last_clip_id, w.test_bytes, serial_out_dropped());
 	say_remote();
@@ -281,19 +308,27 @@ static void run_command(char *line)
 				serial_out_line("SAY hold time must be 1 to 10000 ms");
 				return;
 			}
-			if (hog_key(KEY_F18, true) != 0) {
+			if (hog_key(dictation_key, true) != 0) {
 				serial_out_line("SAY keyboard not ready: pair the board with the computer first");
 				return;
 			}
 			k_msleep(ms);
-			hog_key(KEY_F18, false);
-			serial_out_line("SAY F18 tapped, held %ld ms", ms);
+			hog_key(dictation_key, false);
+			serial_out_line("SAY %s tapped, held %ld ms", key_name(dictation_key), ms);
 		} else if (strcmp(arg, "down") == 0 || strcmp(arg, "up") == 0) {
 			bool down = arg[0] == 'd';
 
-			serial_out_line("SAY F18 %s%s", arg, hog_key(KEY_F18, down) == 0 ? "" : " not sent: not paired?");
+			serial_out_line("SAY %s %s%s", key_name(dictation_key), arg,
+					hog_key(dictation_key, down) == 0 ? "" : " not sent: not paired?");
+		} else if (strcmp(arg, "use f18") == 0 || strcmp(arg, "use ropt") == 0) {
+			uint8_t usage = arg[4] == 'f' ? KEY_F18 : KEY_RIGHT_ALT;
+
+			hog_key(dictation_key, false);
+			dictation_key = usage;
+			settings_save_one("syndactyl/key", &usage, sizeof(usage));
+			serial_out_line("SAY dictation key: %s (kept across restarts)", key_name(usage));
 		} else {
-			serial_out_line("SAY usage: key tap [ms] | key down | key up");
+			serial_out_line("SAY usage: key tap [ms] | key down | key up | key use f18 | key use ropt");
 		}
 	} else if (strcmp(line, "tail") == 0) {
 		if (arg) {
@@ -305,6 +340,18 @@ static void run_command(char *line)
 			watch_link_set_tail_ms(ms);
 		}
 		serial_out_line("SAY tail %u ms", watch_link_tail_ms());
+	} else if (strcmp(line, "inject") == 0 && arg) {
+		/* A watch-link packet in base64, handled as if the watch had written it: for testing the whole receiver
+		 * with a recording (the host tool's --inject). Silent unless the packet is malformed.
+		 */
+		static uint8_t packet[256];
+		size_t len;
+
+		if (base64_decode(packet, sizeof(packet), &len, (const uint8_t *)arg, strlen(arg)) != 0 || len == 0) {
+			serial_out_line("SAY inject: bad base64");
+			return;
+		}
+		watch_link_inject(packet, len);
 	} else if (strcmp(line, "stats") == 0) {
 		say_stats();
 	} else if (strcmp(line, "remote") == 0) {
@@ -323,8 +370,8 @@ static void run_command(char *line)
 		siri_remote_forget();
 		serial_out_line("SAY unpair: %d", bt_unpair(BT_ID_DEFAULT, BT_ADDR_LE_ANY));
 	} else if (line[0] != '\0') {
-		serial_out_line("SAY commands: key tap [ms], key down, key up, tail [ms], stats, remote pair [s], remote "
-				"forget, remote, unpair");
+		serial_out_line("SAY commands: key tap [ms], key down, key up, key use f18|ropt, tail [ms], stats, remote "
+				"pair [s], remote forget, remote, unpair, inject <base64>");
 	}
 }
 

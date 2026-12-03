@@ -71,4 +71,7 @@ uint32_t watch_link_tail_ms(void);
 
 void watch_link_get_stats(struct watch_link_stats *stats);
 
+/* Handle one packet as if the watch had written it: a test feeds a recording through the whole receiver this way. */
+void watch_link_inject(const uint8_t *packet, size_t len);
+
 #endif

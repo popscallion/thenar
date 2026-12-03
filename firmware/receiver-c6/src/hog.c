@@ -175,7 +175,11 @@ int hog_key(uint8_t usage, bool down)
 		held = 0;
 	}
 	memset(report, 0, sizeof(report));
-	report[REPORT_KEY1] = held;
+	if (held >= KEY_MODIFIER_FIRST && held <= KEY_MODIFIER_LAST) {
+		report[0] = BIT(held - KEY_MODIFIER_FIRST); /* a lone modifier, such as Right Option */
+	} else {
+		report[REPORT_KEY1] = held;
+	}
 	memcpy(copy, report, sizeof(copy));
 	k_mutex_unlock(&report_lock);
 	/* NULL: to every connection subscribed to the report, which is only the computer, never the watch. */

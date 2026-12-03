@@ -173,7 +173,11 @@ static void keyboard_thread(void *a, void *b, void *c)
 		k_msgq_get(&key_changes, &key, K_FOREVER);
 		k_mutex_lock(&report_lock, K_FOREVER);
 		memset(report, 0, REPORT_SIZE);
-		report[REPORT_KEY1] = key;
+		if (key >= KEY_MODIFIER_FIRST && key <= KEY_MODIFIER_LAST) {
+			report[0] = BIT(key - KEY_MODIFIER_FIRST); /* a lone modifier, such as Right Option */
+		} else {
+			report[REPORT_KEY1] = key;
+		}
 		k_mutex_unlock(&report_lock);
 		err = hid_device_submit_report(hid_dev, REPORT_SIZE, report);
 		if (err) {

@@ -56,8 +56,10 @@ the microphone and F18 as the shortcut.
 
 Type these into the helper (they go to the board, a line each); answers come back as "board: ..." lines:
 
-- `key tap` taps F18 over Bluetooth (`key tap 500` holds it 500 ms; `key down`, `key up`). With the dictation app's
-  shortcut set to F18, this starts it.
+- `key tap` taps the dictation key over Bluetooth (`key tap 500` holds it 500 ms; `key down`, `key up`). With the
+  dictation app's shortcut set to that key, this starts it.
+- `key use f18` or `key use ropt` chooses the dictation key: F18, or Right Option on its own (a lone modifier, as a
+  real Right Option key sends). The choice is kept across restarts; F18 is the default.
 - `stats` shows the connections, the watch link's counters and the key.
 - `tail 300` sets how long F18 stays down after a clip's audio.
 - `unpair` forgets every bond: paired computers and the remote.

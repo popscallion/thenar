@@ -138,11 +138,13 @@ static ssize_t on_packet(struct bt_conn *conn, const struct bt_gatt_attr *attr, 
 	ARG_UNUSED(flags);
 
 	if (conn != watch_conn) {
-		/* The watch is whichever central writes packets; a new one starts its own sequence. */
+		/* The watch is whichever central writes packets; a new one starts its own sequence. No connection (NULL)
+		 * means packets injected by hand for testing (watch_link_inject).
+		 */
 		if (watch_conn) {
 			bt_conn_unref(watch_conn);
 		}
-		watch_conn = bt_conn_ref(conn);
+		watch_conn = conn ? bt_conn_ref(conn) : NULL;
 		have_sequence = false;
 	}
 	if (offset != 0 || len < HEADER_SIZE || len > MAX_PACKET) {
@@ -240,4 +242,9 @@ uint32_t watch_link_tail_ms(void)
 void watch_link_get_stats(struct watch_link_stats *out)
 {
 	*out = stats;
+}
+
+void watch_link_inject(const uint8_t *packet, size_t len)
+{
+	on_packet(NULL, NULL, packet, len, 0, 0);
 }
