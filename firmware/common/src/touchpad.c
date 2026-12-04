@@ -6,7 +6,10 @@
  * bytes 1-2 a counter (2 counts a millisecond; frames 14 to 16 ms apart), byte 3 flags, then 7 bytes a finger: X and Y
  * as signed 12-bit numbers (X grows to the right, Y upward), then size and pressure, then a byte that tells touch from
  * hover (about 25 to 37 touching, 3 to 14 with the finger a few millimetres away, where size and pressure stay as high
- * as a touch). The centre rests near (-340, -400) and the edge is about 390 units out. A click shows one frame of zero
+ * as a touch), then a byte whose bit 0x02 is the remote's own hover flag: set while the finger is near but not touching
+ * (in the logs, set on 234 of 254 readings at touch byte 6 to 10 and clear on 122 of 145 at 11 to 15, where a light
+ * landing begins; it stays clear through a lift-off's slide, so the lift guard is still needed). The centre rests
+ * near (-340, -400) and the edge is about 390 units out. A click shows one frame of zero
  * size and pressure: that is skipped, not taken as a lift.
  *
  * Measured on L's remote (the plan's §5.4 and the tuning section): mid-touch the touch byte moves by at most 1 a frame
@@ -57,7 +60,9 @@ static bool off;
 static int min_contact = 16;  /* byte 9 of a finger: below this, a finger hovering near the pad, not touching */
 static bool circle = true;    /* edge scroll, only for a touch that lands on the rim and goes round it */
 static int deadzone = 0;      /* pointer travel, in pad units, that must add up before the pointer moves */
-static int keep_contact = 10; /* once touching, the touch byte may fall to this before the touch ends */
+static int keep_contact = 8;  /* once touching, the touch byte may fall to this before the touch ends */
+static int gate = 1;          /* 1: the remote's hover bit (byte 10, 0x02) decides, with "floor"; 0: "contact" alone */
+static int floor_contact = 10; /* gate 1: the lowest touch byte that starts a touch */
 static int filter = 0;        /* 0: a fixed share of each reading ("smooth"); 1: adaptive (1 euro) */
 static int smooth = 40;       /* filter 0: percent of each new reading taken */
 static int fcmin = 20;        /* filter 1: cut-off when still, tenths of a hertz */
@@ -434,11 +439,14 @@ void touchpad_frame(const uint8_t *data, uint16_t len)
 	if (tracking && now - tracked_at > LIFT_MS) {
 		tracking = false;
 	}
-	if (data[9] < (tracking ? keep_contact : min_contact)) {
+	bool hover_bit = (data[10] & 0x02) != 0;
+	int need = tracking ? keep_contact : (gate == 1 ? floor_contact : min_contact);
+
+	if (data[9] < need || (gate == 1 && hover_bit)) {
 		if (trace && out && out->trace) {
 			char line[32];
 
-			snprintf(line, sizeof(line), "hover c%u", data[9]);
+			snprintf(line, sizeof(line), "hover c%u%s", data[9], hover_bit ? " h" : "");
 			out->trace(line);
 		}
 		tracking = false;
@@ -478,7 +486,8 @@ int touchpad_set(const char *name, int value)
 		{"fcmin", &fcmin, 1, 300}, {"beta", &beta, 0, 2000}, {"curve", &curve, 0, 1},
 		{"gmin", &gmin, 5, 1000}, {"gmax", &gmax, 5, 2000}, {"v0", &v0, 0, 10000}, {"v1", &v1, 1, 20000},
 		{"gain", &gain, 10, 1000}, {"accel", &accel, 0, 50}, {"lift", &lift, 0, 1},
-		{"keep", &keep_contact, 0, 255}, {"turn", &turn, 0, 6283},
+		{"keep", &keep_contact, 0, 255}, {"turn", &turn, 0, 6283}, {"gate", &gate, 0, 1},
+		{"floor", &floor_contact, 0, 255},
 	};
 
 	if (strcmp(name, "invert") == 0) {
@@ -509,7 +518,8 @@ int touchpad_set(const char *name, int value)
 void touchpad_describe(char *buf, int len)
 {
 	snprintf(buf, len, "filter %d fcmin %d beta %d smooth %d curve %d gmin %d gmax %d v0 %d v1 %d gain %d accel %d "
-		 "lift %d deadzone %d contact %d keep %d step %d circle %d turn %d angle %d edge %d cx %d cy %d invert %d "
-		 "off %d trace %d", filter, fcmin, beta, smooth, curve, gmin, gmax, v0, v1, gain, accel, lift, deadzone,
-		 min_contact, keep_contact, step, circle, turn, angle, edge, cx, cy, invert, off, trace);
+		 "lift %d deadzone %d gate %d floor %d contact %d keep %d step %d circle %d turn %d angle %d edge %d cx %d "
+		 "cy %d invert %d off %d trace %d", filter, fcmin, beta, smooth, curve, gmin, gmax, v0, v1, gain, accel, lift,
+		 deadzone, gate, floor_contact, min_contact, keep_contact, step, circle, turn, angle, edge, cx, cy, invert, off,
+		 trace);
 }
