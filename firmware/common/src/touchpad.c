@@ -61,16 +61,19 @@ static int min_contact = 16;  /* byte 9 of a finger: below this, a finger hoveri
 static bool circle = true;    /* edge scroll, only for a touch that lands on the rim and goes round it */
 static int deadzone = 0;      /* pointer travel, in pad units, that must add up before the pointer moves */
 static int keep_contact = 8;  /* once touching, the touch byte may fall to this before the touch ends */
-static int gate = 1;          /* 1: the remote's hover bit (byte 10, 0x02) decides, with "floor"; 0: "contact" alone */
+static int gate = 2;          /* 2: hover bit clear at "floor", or "soft" held "streak" readings; 1: bit and floor only;
+			       * 0: "contact" alone */
+static int soft_contact = 8;  /* gate 2: a touch byte held this high starts a touch even with the hover bit set */
+static int streak_need = 3;   /* gate 2: for this many readings in a row */
 static int floor_contact = 10; /* gate 1: the lowest touch byte that starts a touch */
 static int filter = 0;        /* 0: a fixed share of each reading ("smooth"); 1: adaptive (1 euro) */
 static int smooth = 40;       /* filter 0: percent of each new reading taken */
 static int fcmin = 20;        /* filter 1: cut-off when still, tenths of a hertz */
 static int beta = 100;        /* filter 1: cut-off rise with speed, ten-thousandths of a hertz per unit a second */
-static int curve = 1;         /* 1: gain rises smoothly with speed between v0 and v1; 0: gain + accel x step */
+static int curve = 0;         /* 0: gain + accel x step (accel 0: a plain mouse, macOS accelerates); 1: a smooth rise */
 static int gmin = 35, gmax = 240;  /* curve 1: pixels a pad unit, in hundredths, slow and fast */
 static int v0 = 300, v1 = 4000;    /* curve 1: pad units a second where the gain starts and stops rising */
-static int gain = 80, accel = 2;   /* curve 0 */
+static int gain = 100, accel = 0; /* curve 0: pixels a pad unit, in hundredths; and its rise */
 static int lift = 1;          /* 1: freeze while the touch byte falls (the finger lifting) */
 static int turn = 350;        /* edge scroll starts after this much turn round the centre, milliradians */
 static bool trace;
@@ -433,16 +436,32 @@ void touchpad_frame(const uint8_t *data, uint16_t len)
 	 * level mid-move is not taken as a lift and a fresh landing (which costs the settle frames and the dead zone).
 	 */
 	static bool tracking;
-	static int64_t tracked_at;
+	static int64_t last_seen;
+	static int streak;
 	int64_t now = k_uptime_get();
 
-	if (tracking && now - tracked_at > LIFT_MS) {
-		tracking = false;
+	if (now - last_seen > LIFT_MS) {
+		tracking = false; /* no reading at all for LIFT_MS: the finger has gone */
+		streak = 0;
 	}
+	last_seen = now;
 	bool hover_bit = (data[10] & 0x02) != 0;
-	int need = tracking ? keep_contact : (gate == 1 ? floor_contact : min_contact);
+	bool touch;
 
-	if (data[9] < need || (gate == 1 && hover_bit)) {
+	if (tracking) {
+		/* Once touching, the touch byte alone decides: the remote's hover flag stays set on a light moving finger
+		 * (measured: half a second of a steady move at touch byte 8 to 11 with the flag set, all dropped).
+		 */
+		touch = data[9] >= keep_contact && (gate == 2 || !(gate == 1 && hover_bit));
+	} else if (gate == 2) {
+		streak = data[9] >= soft_contact ? streak + 1 : 0;
+		touch = (!hover_bit && data[9] >= floor_contact) || streak >= streak_need;
+	} else if (gate == 1) {
+		touch = !hover_bit && data[9] >= floor_contact;
+	} else {
+		touch = data[9] >= min_contact;
+	}
+	if (!touch) {
 		if (trace && out && out->trace) {
 			char line[32];
 
@@ -453,7 +472,7 @@ void touchpad_frame(const uint8_t *data, uint16_t len)
 		return;
 	}
 	tracking = true;
-	tracked_at = now;
+	streak = 0;
 	f.x = s12(data[4] | (data[5] & 0x0F) << 8);
 	f.y = s12(data[5] >> 4 | data[6] << 4);
 	f.count = data[1] | data[2] << 8;
@@ -486,7 +505,8 @@ int touchpad_set(const char *name, int value)
 		{"fcmin", &fcmin, 1, 300}, {"beta", &beta, 0, 2000}, {"curve", &curve, 0, 1},
 		{"gmin", &gmin, 5, 1000}, {"gmax", &gmax, 5, 2000}, {"v0", &v0, 0, 10000}, {"v1", &v1, 1, 20000},
 		{"gain", &gain, 10, 1000}, {"accel", &accel, 0, 50}, {"lift", &lift, 0, 1},
-		{"keep", &keep_contact, 0, 255}, {"turn", &turn, 0, 6283}, {"gate", &gate, 0, 1},
+		{"keep", &keep_contact, 0, 255}, {"turn", &turn, 0, 6283}, {"gate", &gate, 0, 2},
+		{"soft", &soft_contact, 0, 255}, {"streak", &streak_need, 1, 20},
 		{"floor", &floor_contact, 0, 255},
 	};
 
@@ -518,8 +538,8 @@ int touchpad_set(const char *name, int value)
 void touchpad_describe(char *buf, int len)
 {
 	snprintf(buf, len, "filter %d fcmin %d beta %d smooth %d curve %d gmin %d gmax %d v0 %d v1 %d gain %d accel %d "
-		 "lift %d deadzone %d gate %d floor %d contact %d keep %d step %d circle %d turn %d angle %d edge %d cx %d "
-		 "cy %d invert %d off %d trace %d", filter, fcmin, beta, smooth, curve, gmin, gmax, v0, v1, gain, accel, lift,
-		 deadzone, gate, floor_contact, min_contact, keep_contact, step, circle, turn, angle, edge, cx, cy, invert, off,
-		 trace);
+		 "lift %d deadzone %d gate %d floor %d soft %d streak %d contact %d keep %d step %d circle %d turn %d angle %d "
+		 "edge %d cx %d cy %d invert %d off %d trace %d", filter, fcmin, beta, smooth, curve, gmin, gmax, v0, v1, gain,
+		 accel, lift, deadzone, gate, floor_contact, soft_contact, streak_need, min_contact, keep_contact, step,
+		 circle, turn, angle, edge, cx, cy, invert, off, trace);
 }

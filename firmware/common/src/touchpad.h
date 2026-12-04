@@ -38,9 +38,10 @@ void touchpad_buttons(uint16_t buttons);
  * with speed, ten-thousandths of a hertz per pad unit a second); "curve" (1: pixels a pad unit rise smoothly from
  * "gmin" to "gmax", in hundredths, between "v0" and "v1" pad units a second; 0: "gain" + "accel" x the frame's step);
  * "lift" (1 freezes the pointer while the touch byte falls, the finger leaving); "deadzone" (pad units the pointer must
- * travel before it moves, after a touch lands or a click); "gate" (1: a touch is the remote's own hover flag clear with
- * the touch byte at "floor" or more; 0: the touch byte at "contact" or more); "keep" (how far the touch byte may then
- * fall before the touch ends). Scrolling: "step" (finger-scroll units
+ * travel before it moves, after a touch lands or a click); "gate" (2: a touch starts with the remote's own hover flag
+ * clear and the touch byte at "floor" or more, or the touch byte at "soft" or more for "streak" readings in a row, flag
+ * or not; 1: flag and floor only; 0: the touch byte at "contact" or more); "keep" (how far the touch byte may then fall
+ * before the touch ends; from then on, gate 2 ignores the flag). Scrolling: "step" (finger-scroll units
  * a wheel step), "circle" (1 turns edge scroll on), "angle" (edge-scroll milliradians a step), "edge" (distance from
  * the centre where a touch scrolls round), "cx" and "cy" (the pad's centre), "invert" (1 reverses both scroll
  * directions). "off" (1 turns the touchpad off). "trace" (1: a line a reading). Returns 0, or -EINVAL.
