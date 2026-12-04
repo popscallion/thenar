@@ -338,6 +338,16 @@ static void on_connected(struct bt_conn *conn, uint8_t err)
 	k_work_submit(&advertise_work);
 }
 
+static void on_param_updated(struct bt_conn *conn, uint16_t interval, uint16_t latency, uint16_t timeout)
+{
+	if (!is_peripheral_link(conn)) {
+		return;
+	}
+	event_add("link interval %u x 1.25 ms, latency %u, timeout %u0 ms", interval, latency, timeout);
+	serial_out_line("SAY link interval now %u.%02u ms, latency %u, timeout %u0 ms", interval * 125 / 100,
+			interval * 125 % 100, latency, timeout);
+}
+
 static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 {
 	char addr[BT_ADDR_LE_STR_LEN];
@@ -374,6 +384,7 @@ BT_CONN_CB_DEFINE(conn_callbacks) = {
 	.connected = on_connected,
 	.disconnected = on_disconnected,
 	.security_changed = on_security_changed,
+	.le_param_updated = on_param_updated,
 	.recycled = on_recycled,
 };
 
@@ -599,7 +610,7 @@ static void hid_command(char *arg)
 	}
 	if (n < 2) {
 		serial_out_line("SAY usage: hid | hid key S USAGE [MODS] [MS] | hid fn S [MS] | hid cons S USAGE [MS] | "
-				"hid click S [BUTTON] | hid move S X Y | hid scroll S N");
+				"hid click S [BUTTON] | hid move S X Y | hid scroll S N | hid conn S MIN MAX [TIMEOUT]");
 		return;
 	}
 	int slot = atoi(words[1]);
@@ -639,6 +650,16 @@ static void hid_command(char *arg)
 	} else if (strcmp(words[0], "move") == 0 && n >= 4) {
 		err = hog_test_mouse(slot, 0, CLAMP(atoi(words[2]), -127, 127), CLAMP(atoi(words[3]), -127, 127), 0, 0);
 		serial_out_line("SAY hid move to slot %d: %d", slot, err);
+	} else if (strcmp(words[0], "conn") == 0 && n >= 4) {
+		/* Ask a central for a connection interval between MIN and MAX (units of 1.25 ms), peripheral latency 0,
+		 * supervision timeout TIMEOUT (units of 10 ms, default 200 = 2 s); "hid" shows what it granted.
+		 */
+		struct bt_conn *conn = hog_peer(slot);
+		struct bt_le_conn_param param = BT_LE_CONN_PARAM_INIT(atoi(words[2]), atoi(words[3]), 0,
+								      n >= 5 ? atoi(words[4]) : 200);
+
+		err = conn ? bt_conn_le_param_update(conn, &param) : -ENOTCONN;
+		serial_out_line("SAY hid conn slot %d: asked %s..%s x 1.25 ms: %d", slot, words[2], words[3], err);
 	} else if (strcmp(words[0], "scroll") == 0 && n >= 3) {
 		err = hog_test_mouse(slot, 0, 0, 0, CLAMP(atoi(words[2]), -127, 127), 0);
 		serial_out_line("SAY hid scroll to slot %d: %d", slot, err);
