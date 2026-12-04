@@ -156,11 +156,29 @@ final class Player: AudioSink {
     private var fifo = [Int16]()
     private var readIndex = 0
     private let lock = NSLock()
+    private let deviceName: String
+    private let uid: String
+    /// When the queue last asked for audio. It asks every 20 ms while it runs; macOS can stop it silently (seen after
+    /// the Mac slept: clips were decoded and queued, and nothing reached the device until the helper restarted).
+    private var lastFill = Date()
+    private var watchdog: DispatchSourceTimer?
 
     init(deviceName: String) {
         guard let device = outputDevice(named: deviceName), let uid = deviceUID(device) else {
             fail("no audio device named \"\(deviceName)\": is it installed? (--list shows them; --device picks one)")
         }
+        self.deviceName = deviceName
+        self.uid = uid
+        start(firstTime: true)
+        // Every 2 s: if the queue has stopped asking for audio, build a new one.
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
+        timer.schedule(deadline: .now() + 2, repeating: 2)
+        timer.setEventHandler { [weak self] in self?.checkAlive() }
+        timer.resume()
+        watchdog = timer
+    }
+
+    private func start(firstTime: Bool) {
         var format = AudioStreamBasicDescription(
             mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
@@ -174,14 +192,22 @@ final class Player: AudioSink {
                 AudioQueueEnqueueBuffer(queue, buffer, 0, nil)
             },
             Unmanaged.passUnretained(self).toOpaque(), nil, nil, 0, &created)
-        guard status == noErr, let created else { fail("cannot create an audio queue (\(status))") }
-        queue = created
+        guard status == noErr, let created else {
+            if firstTime { fail("cannot create an audio queue (\(status))") }
+            print("cannot create an audio queue (\(status)); trying again in 2 s")
+            return
+        }
         let uidString = uid as CFString
         var target = Unmanaged.passUnretained(uidString) // the API takes a CFStringRef by address
         status = AudioQueueSetProperty(
             created, kAudioQueueProperty_CurrentDevice, &target, UInt32(MemoryLayout<Unmanaged<CFString>>.size))
         withExtendedLifetime(uidString) {}
-        guard status == noErr else { fail("cannot send audio to \"\(deviceName)\" (\(status))") }
+        guard status == noErr else {
+            AudioQueueDispose(created, true)
+            if firstTime { fail("cannot send audio to \"\(deviceName)\" (\(status))") }
+            print("cannot send audio to \"\(deviceName)\" (\(status)); trying again in 2 s")
+            return
+        }
         for _ in 0..<3 {
             var buffer: AudioQueueBufferRef?
             AudioQueueAllocateBuffer(created, UInt32(Self.framesPerBuffer * 2), &buffer)
@@ -190,8 +216,17 @@ final class Player: AudioSink {
                 AudioQueueEnqueueBuffer(created, buffer, 0, nil)
             }
         }
+        lock.lock()
+        lastFill = Date()
+        lock.unlock()
         status = AudioQueueStart(created, nil)
-        guard status == noErr else { fail("cannot start the audio queue (\(status))") }
+        guard status == noErr else {
+            AudioQueueDispose(created, true)
+            if firstTime { fail("cannot start the audio queue (\(status))") }
+            print("cannot start the audio queue (\(status)); trying again in 2 s")
+            return
+        }
+        queue = created
         // Read back where the queue plays, so the start-up line reports the device in use, not the one asked for.
         var current: Unmanaged<CFString>?
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
@@ -201,10 +236,30 @@ final class Player: AudioSink {
         }
     }
 
+    /// The watchdog: a queue that has not asked for audio for over a second has stopped; replace it, dropping any
+    /// audio it never played (stale by now).
+    private func checkAlive() {
+        lock.lock()
+        let silentFor = Date().timeIntervalSince(lastFill)
+        lock.unlock()
+        guard silentFor > 1 else { return }
+        print(String(format: "the audio queue stopped asking for audio %.1f s ago: replacing it", silentFor))
+        if let old = queue {
+            AudioQueueDispose(old, true)
+            queue = nil
+        }
+        lock.lock()
+        fifo.removeAll()
+        readIndex = 0
+        lock.unlock()
+        start(firstTime: false)
+    }
+
     /// The queue's callback: the next 20 ms of samples, or silence for whatever is missing.
     func fill(_ buffer: AudioQueueBufferRef) {
         let out = buffer.pointee.mAudioData.assumingMemoryBound(to: Int16.self)
         lock.lock()
+        lastFill = Date()
         let take = min(fifo.count - readIndex, Self.framesPerBuffer)
         for i in 0..<take { out[i] = fifo[readIndex + i] }
         readIndex += take
