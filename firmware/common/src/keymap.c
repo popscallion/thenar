@@ -40,7 +40,7 @@
 #define PLAY_TAP_MS   300   /* Play/Pause released sooner, with nothing else pressed, is Return */
 #define REPEAT_CAP_MS 10000 /* a held button stops repeating */
 #define SWITCHER_CAP  10000 /* a switcher lets go of its modifier */
-#define HELD_IDLE_MS  500   /* tab switching lets go of Control this long after the last press */
+#define HELD_IDLE_MS  650   /* tab switching lets go of Control this long after the last press */
 #define POCKET_MS     (30 * 60 * 1000)
 #define TICK_MS       10
 

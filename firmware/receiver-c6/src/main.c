@@ -235,9 +235,15 @@ static int pad_scroll(int8_t wheel, int8_t pan)
 	return hog_mouse_motion(0, 0, wheel, pan);
 }
 
+static void pad_trace(const char *line)
+{
+	serial_out_line("SAY tp %lld %s", k_uptime_get(), line);
+}
+
 static const struct touchpad_output pad_output = {
 	.move = pad_move,
 	.scroll = pad_scroll,
+	.trace = pad_trace,
 };
 
 static const struct keymap_output map_output = {

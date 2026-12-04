@@ -21,6 +21,8 @@ struct touchpad_output {
 	int (*move)(int8_t dx, int8_t dy);
 	/* Scroll: wheel (up is positive) and pan (right is positive). */
 	int (*scroll)(int8_t wheel, int8_t pan);
+	/* Optional (may be NULL): one line a reading while "trace" is on, saying what became of it. */
+	void (*trace)(const char *line);
 };
 
 void touchpad_init(const struct touchpad_output *out);
@@ -40,7 +42,7 @@ void touchpad_buttons(uint16_t buttons);
  * counts as a touch); "keep" (how far it may then fall before the touch ends). Scrolling: "step" (finger-scroll units
  * a wheel step), "circle" (1 turns edge scroll on), "angle" (edge-scroll milliradians a step), "edge" (distance from
  * the centre where a touch scrolls round), "cx" and "cy" (the pad's centre), "invert" (1 reverses both scroll
- * directions). "off" (1 turns the touchpad off). Returns 0, or -EINVAL.
+ * directions). "off" (1 turns the touchpad off). "trace" (1: a line a reading). Returns 0, or -EINVAL.
  */
 int touchpad_set(const char *name, int value);
 
