@@ -484,6 +484,37 @@ final class CursorLog {
 }
 let cursorLog = CursorLog()
 
+/// The usage log: each action the board reports ("SYN USE ...": a button's tap, hold or press, a touch's summary, a
+/// dictation key) and each dictation's length, one timestamped line each, appended to
+/// ~/Library/Logs/syndactyl/usage.log. Which mapping and when, never any text. usage-report.py reads it.
+final class UsageLog {
+    private var handle: FileHandle?
+    private let format: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        return f
+    }()
+
+    init() {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/syndactyl")
+        let url = dir.appendingPathComponent("usage.log")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+        }
+        handle = try? FileHandle(forWritingTo: url)
+        _ = try? handle?.seekToEnd()
+    }
+
+    func add(_ what: String) {
+        guard let handle else { return }
+        handle.write(Data("\(format.string(from: Date())) \(what)\n".utf8))
+    }
+}
+
+let usageLog = UsageLog()
+
 /// Reads an audio file as 16 kHz mono 16-bit samples, whatever its own format.
 func loadSamples(_ path: String) -> [Int16] {
     guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)),
@@ -595,10 +626,13 @@ func handle(_ line: String) {
             let seconds = Double(c.samples + c.gapSamples) / sampleRate
             print(String(format: "clip %@ (%@): %.2f s, %d packets, %d gaps (%.2f s of silence), %d bad lines",
                 c.id, c.opus ? "Opus" : "ADPCM", seconds, c.packets, c.gaps, Double(c.gapSamples) / sampleRate, c.bad))
+            if options.inject == nil, options.input == nil { usageLog.add(String(format: "dictation %.2f s", seconds)) }
         }
         clip = nil
         // An injected clip has come back: exit once its audio has had time to play (reads may block, so not in the loop).
         if options.inject != nil { DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { exit(0) } }
+    case "USE":
+        if options.input == nil { usageLog.add(fields.dropFirst().joined(separator: " ")) } // not a replayed file
     case "SAY":
         let text = fields.dropFirst().joined(separator: " ")
         print("board: \(text)")

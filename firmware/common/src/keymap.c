@@ -47,6 +47,10 @@
 
 #define CENTRE 3 /* REMOTE_CENTRE's bit */
 
+/* The buttons' names in the usage log, by bit. */
+static const char *const names[] = {"tv", "vol+", "vol-", "centre", "power", "siri", "back", "mute", "play",
+				    "up", "right", "down", "left"};
+
 #define BUTTONS 13
 
 enum kind { K_NONE, K_TAP_HOLD, K_REPEAT, K_SWITCHER, K_HELD_TAB };
@@ -114,6 +118,7 @@ struct bstate {
 	bool down;
 	bool layer;
 	bool held_fired;
+	bool fast_used; /* a repeat reached its faster action (Back: by words): logged once */
 	int64_t at;
 	int64_t next;
 };
@@ -252,6 +257,18 @@ static void fire(const struct action *a, const char *why)
 	}
 }
 
+/* One action for the usage log. */
+static void used(int i, bool layer, const char *gesture)
+{
+	char what[24];
+
+	if (out == NULL || out->use == NULL) {
+		return;
+	}
+	snprintf(what, sizeof(what), "%s%s.%s", layer ? "L+" : "", names[i], gesture);
+	out->use(what);
+}
+
 static void end_drag(const char *why)
 {
 	if (atomic_clear(&dragging)) {
@@ -273,6 +290,7 @@ static void start_drag(void)
 	drag_at = k_uptime_get();
 	atomic_set(&dragging, 1);
 	note("drag: button down");
+	used(CENTRE, false, "drag");
 }
 
 /* Let go of everything; buttons still held count again only once released. */
@@ -314,6 +332,7 @@ static void press(int i, int64_t t)
 	bs[i] = (struct bstate){.down = true, .layer = layer, .at = t, .next = t + m->delay_ms};
 	if (m->kind == K_REPEAT) {
 		fire(&m->tap, "press");
+		used(i, layer, "press");
 	} else if (m->kind == K_SWITCHER || m->kind == K_HELD_TAB) {
 		uint8_t mod = m->kind == K_SWITCHER ? M_GUI : M_CTRL;
 
@@ -330,6 +349,7 @@ static void press(int i, int64_t t)
 			note("switcher: modifier 0x%02x down", mod);
 		}
 		fire(&m->tap, "switch");
+		used(i, layer, "press");
 	}
 }
 
@@ -344,6 +364,7 @@ static void release(int i)
 	m = &map[i][bs[i].layer ? 1 : 0];
 	if (m->kind == K_TAP_HOLD && !bs[i].held_fired && !pocket) {
 		fire(&m->tap, "tap");
+		used(i, bs[i].layer, "tap");
 	}
 }
 
@@ -366,6 +387,7 @@ static void play_change(bool down, int64_t t)
 	if (!play_used && !pocket && t - play_at < PLAY_TAP_MS) {
 		tap_keys(0, U_RETURN);
 		note("tap Play/Pause: Return");
+		used(8, false, "tap");
 	}
 }
 
@@ -435,10 +457,15 @@ static void tick(struct k_work *work)
 			if (!b->held_fired && t - b->at >= HOLD_MS) {
 				b->held_fired = true;
 				fire(&m->hold, "hold");
+				used(i, b->layer, "hold");
 			}
 		} else if (t - b->at < REPEAT_CAP_MS && t >= b->next) {
 			if (m->fast.type != A_NONE && t - b->at >= m->fast_after_ms) {
 				fire(&m->fast, NULL);
+				if (!b->fast_used) {
+					b->fast_used = true;
+					used(i, b->layer, "words");
+				}
 				b->next = t + m->fast_interval_ms;
 			} else {
 				fire(&m->tap, NULL);

@@ -50,6 +50,10 @@ struct keymap_output {
 	void (*note)(const char *text);
 	/* Optional (may be NULL): the pocket lock went on or off, to be kept across a restart (keymap_restore_pocket). */
 	void (*pocket_changed)(bool on);
+	/* Optional (may be NULL): one action taken, for a usage log: "button.gesture", with "L+" when on the layer, e.g.
+	 * "mute.tap", "L+back.press", "centre.drag", "play.tap". A repeat counts once, at its press.
+	 */
+	void (*use)(const char *what);
 };
 
 void keymap_init(const struct keymap_output *out);

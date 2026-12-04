@@ -118,6 +118,11 @@ static int drag = 50;
 static bool press_based, drag_asked;
 static int16_t press_x, press_y;
 
+/* This touch, for the usage log (touch_done). */
+static int64_t touch_t0;
+static int touch_px, touch_scroll, touch_circle;
+static bool touch_drag;
+
 K_MSGQ_DEFINE(touch_frames, sizeof(struct frame), 16, 4);
 static void touch_end(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(end_work, touch_end);
@@ -184,6 +189,13 @@ static float gain_at(float speed)
 	return (gmin + (gmax - gmin) * t) / 100.0f;
 }
 
+static void touch_report(void)
+{
+	if (out && out->touch_done) {
+		out->touch_done((int)(last_at - touch_t0), touch_px, touch_scroll, touch_circle, touch_drag);
+	}
+}
+
 static void watch_drag(const struct frame *f)
 {
 	if (!press_based) {
@@ -219,6 +231,7 @@ static void pointer(float dx, float dy, float speed)
 	tracef("move %d %d g%d", ix, iy, (int)(g * 100));
 	if (ix || iy) {
 		out->move(clamp8(ix), clamp8(iy));
+		touch_px += abs(ix) + abs(iy);
 	}
 }
 
@@ -279,6 +292,7 @@ static void finger_scroll(float dx, float dy)
 	if (wheel || pan) {
 		tracef("scroll %d %d", wheel, pan);
 		out->scroll(clamp8(invert ? -wheel : wheel), clamp8(invert ? -pan : pan));
+		touch_scroll += abs(wheel) + abs(pan);
 	}
 }
 
@@ -305,6 +319,7 @@ static void edge_scroll(int lx, int ly, int x, int y)
 	if (wheel) {
 		tracef("circle %d", wheel);
 		out->scroll(clamp8(invert ? -wheel : wheel), 0);
+		touch_circle += abs(wheel);
 	}
 }
 
@@ -339,8 +354,12 @@ static void handle(const struct frame *f)
 
 		if (touching) {
 			flush_lag(); /* the last touch ended with no lift seen: send what the smoothing still held */
+			touch_report();
 		}
 		touching = true;
+		touch_t0 = f->at;
+		touch_px = touch_scroll = touch_circle = 0;
+		touch_drag = false;
 		frames = 0;
 		falling = false;
 		flushed = false;
@@ -405,6 +424,7 @@ static void handle(const struct frame *f)
 		tracef("locked");
 	} else if (keymap_dragging() && !falling) {
 		pointer_live = true; /* the drag's travel has passed its own threshold */
+		touch_drag = true;
 		pointer(dx, dy, speed);
 	} else if ((held_buttons & BUTTONS_FREEZE) || f->at < freeze_until || frames <= SETTLE_FRAMES) {
 		/* a click pressing through the glass, or the finger landing: the dead zone applies again after */
@@ -458,6 +478,7 @@ static void touch_end(struct k_work *work)
 	if (touching && k_uptime_get() - last_at >= LIFT_MS) {
 		flush_lag();
 		touching = false;
+		touch_report();
 	}
 }
 

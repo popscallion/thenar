@@ -24,6 +24,10 @@ struct touchpad_output {
 	int (*scroll)(int8_t wheel, int8_t pan);
 	/* Optional (may be NULL): one line a reading while "trace" is on, saying what became of it. */
 	void (*trace)(const char *line);
+	/* Optional (may be NULL): a touch has ended, for a usage log: how long it lasted, the pixels the pointer was sent,
+	 * the finger-scroll steps, the edge-scroll steps, and whether it was a drag.
+	 */
+	void (*touch_done)(int ms, int px, int scroll, int circle, bool drag);
 };
 
 void touchpad_init(const struct touchpad_output *out);
