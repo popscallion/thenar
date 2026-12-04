@@ -12,10 +12,10 @@
  * Measured on L's remote (the plan's §5.4 and the tuning section): mid-touch the touch byte moves by at most 1 a frame
  * almost always, and a resting finger's position by 0 to 2 units; as the finger lifts, the touch byte falls by 3 to 13
  * a frame while the reported position slides (median 5.5 units a frame in the last kept frames, against 0 mid-touch).
- * So a falling touch byte freezes the pointer (the lift guard). Replayed on the logged touches (touch_sim and the plan's
- * tuning section): the lift guard took the motion during lift-offs from 116 px to 0, and the smooth speed curve took
- * the drift while resting from 157 px to 107; the adaptive filter (filter 1) did no better than a fixed 40 % share and
- * made swipes less even, so the fixed share is the default.
+ * So a falling touch byte freezes the pointer (the lift guard). Replayed on the logged touches (touch_sim and the
+ * plan's tuning section): the lift guard took the motion during lift-offs from 116 px to 0, and the smooth speed curve
+ * took the drift while resting from 157 px to 107; the adaptive filter (filter 1) did no better than a fixed 40 % share
+ * and made swipes less even, so the fixed share is the default.
  */
 
 #include <errno.h>
@@ -55,14 +55,15 @@ static bool invert;
 static bool off;
 static int min_contact = 18;  /* byte 9 of a finger: below this, a finger hovering near the pad, not touching */
 static bool circle;           /* edge scroll: off, so the whole pad points */
-static int deadzone = 3;      /* pointer travel, in pad units, that must add up before the pointer moves */
+static int deadzone = 2;      /* pointer travel, in pad units, that must add up before the pointer moves */
+static int keep_contact = 10; /* once touching, the touch byte may fall to this before the touch ends */
 static int filter = 0;        /* 0: a fixed share of each reading ("smooth"); 1: adaptive (1 euro) */
 static int smooth = 40;       /* filter 0: percent of each new reading taken */
 static int fcmin = 20;        /* filter 1: cut-off when still, tenths of a hertz */
 static int beta = 100;        /* filter 1: cut-off rise with speed, ten-thousandths of a hertz per unit a second */
 static int curve = 1;         /* 1: gain rises smoothly with speed between v0 and v1; 0: gain + accel x step */
-static int gmin = 55, gmax = 240;  /* curve 1: pixels a pad unit, in hundredths, slow and fast */
-static int v0 = 200, v1 = 2000;    /* curve 1: pad units a second where the gain starts and stops rising */
+static int gmin = 35, gmax = 240;  /* curve 1: pixels a pad unit, in hundredths, slow and fast */
+static int v0 = 300, v1 = 4000;    /* curve 1: pad units a second where the gain starts and stops rising */
 static int gain = 80, accel = 2;   /* curve 0 */
 static int lift = 1;          /* 1: freeze while the touch byte falls (the finger lifting) */
 
@@ -308,14 +309,28 @@ void touchpad_frame(const uint8_t *data, uint16_t len)
 	if (data[7] == 0 && data[8] == 0) {
 		return; /* the empty frame a click shows: not a lift */
 	}
-	if (data[9] < min_contact) {
-		return; /* a finger hovering a few millimetres away: size and pressure stay high, byte 9 drops */
+	/* A touch starts at min_contact (below it, a finger hovering a few millimetres away: size and pressure stay high,
+	 * byte 9 drops) and then lasts until the byte falls below keep_contact, so a light touch dipping under the hover
+	 * level mid-move is not taken as a lift and a fresh landing (which costs the settle frames and the dead zone).
+	 */
+	static bool tracking;
+	static int64_t tracked_at;
+	int64_t now = k_uptime_get();
+
+	if (tracking && now - tracked_at > LIFT_MS) {
+		tracking = false;
 	}
+	if (data[9] < (tracking ? keep_contact : min_contact)) {
+		tracking = false;
+		return;
+	}
+	tracking = true;
+	tracked_at = now;
 	f.x = s12(data[4] | (data[5] & 0x0F) << 8);
 	f.y = s12(data[5] >> 4 | data[6] << 4);
 	f.count = data[1] | data[2] << 8;
 	f.contact = data[9];
-	f.at = k_uptime_get();
+	f.at = now;
 	if (k_msgq_put(&touch_frames, &f, K_NO_WAIT) == 0) {
 		k_work_submit(&process_work);
 	}
@@ -343,6 +358,7 @@ int touchpad_set(const char *name, int value)
 		{"fcmin", &fcmin, 1, 300}, {"beta", &beta, 0, 2000}, {"curve", &curve, 0, 1},
 		{"gmin", &gmin, 5, 1000}, {"gmax", &gmax, 5, 2000}, {"v0", &v0, 0, 10000}, {"v1", &v1, 1, 20000},
 		{"gain", &gain, 10, 1000}, {"accel", &accel, 0, 50}, {"lift", &lift, 0, 1},
+		{"keep", &keep_contact, 0, 255},
 	};
 
 	if (strcmp(name, "invert") == 0) {
@@ -369,7 +385,7 @@ int touchpad_set(const char *name, int value)
 void touchpad_describe(char *buf, int len)
 {
 	snprintf(buf, len, "filter %d fcmin %d beta %d smooth %d curve %d gmin %d gmax %d v0 %d v1 %d gain %d accel %d "
-		 "lift %d deadzone %d contact %d step %d circle %d angle %d edge %d cx %d cy %d invert %d off %d", filter,
-		 fcmin, beta, smooth, curve, gmin, gmax, v0, v1, gain, accel, lift, deadzone, min_contact, step, circle,
-		 angle, edge, cx, cy, invert, off);
+		 "lift %d deadzone %d contact %d keep %d step %d circle %d angle %d edge %d cx %d cy %d invert %d off %d",
+		 filter, fcmin, beta, smooth, curve, gmin, gmax, v0, v1, gain, accel, lift, deadzone, min_contact,
+		 keep_contact, step, circle, angle, edge, cx, cy, invert, off);
 }

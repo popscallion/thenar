@@ -7,9 +7,11 @@
  * siri_remote.c and clip_key.c; while it is down, or while the dictation key is still held for its tail, every other
  * button is ignored (the dictation key is a modifier: Back would become a word or line delete).
  *
- * The map is the Mac's, fixed in keymap.c for now. Safety: everything is released when keymap_reset() is called
- * (pause, a lost link), repeats stop after 10 s, the app switcher lets go of Command after 10 s, and while it holds
- * Command only the volume rocker does anything.
+ * The map is the Mac's, fixed in keymap.c for now. Safety: everything is released when keymap_reset() is called (pause,
+ * a lost link), repeats stop after 10 s, and a switcher lets go of its modifier after 10 s. The app switcher (layer +
+ * volume) holds Command while the layer is held, and only the volume rocker acts meanwhile; tab switching (volume)
+ * holds Control until 0.8 s after the last press, so apps with a recent-first tab list show it and the
+ * release picks, and any other button lets go of Control before it acts.
  */
 
 #ifndef SYNDACTYL_KEYMAP_H_

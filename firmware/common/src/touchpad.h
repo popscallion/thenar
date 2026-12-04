@@ -37,9 +37,10 @@ void touchpad_buttons(uint16_t buttons);
  * "gmin" to "gmax", in hundredths, between "v0" and "v1" pad units a second; 0: "gain" + "accel" x the frame's step);
  * "lift" (1 freezes the pointer while the touch byte falls, the finger leaving); "deadzone" (pad units the pointer must
  * travel before it moves, after a touch lands or a click); "contact" (the touch-or-hover byte's lowest value that
- * counts as a touch). Scrolling: "step" (finger-scroll units a wheel step), "circle" (1 turns edge scroll on), "angle"
- * (edge-scroll milliradians a step), "edge" (distance from the centre where a touch scrolls round), "cx" and "cy" (the
- * pad's centre), "invert" (1 reverses both scroll directions). "off" (1 turns the touchpad off). Returns 0, or -EINVAL.
+ * counts as a touch); "keep" (how far it may then fall before the touch ends). Scrolling: "step" (finger-scroll units
+ * a wheel step), "circle" (1 turns edge scroll on), "angle" (edge-scroll milliradians a step), "edge" (distance from
+ * the centre where a touch scrolls round), "cx" and "cy" (the pad's centre), "invert" (1 reverses both scroll
+ * directions). "off" (1 turns the touchpad off). Returns 0, or -EINVAL.
  */
 int touchpad_set(const char *name, int value);
 

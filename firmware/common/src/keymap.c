@@ -39,13 +39,14 @@
 #define HOLD_MS       400   /* a tap-or-hold button becomes a hold */
 #define PLAY_TAP_MS   300   /* Play/Pause released sooner, with nothing else pressed, is Return */
 #define REPEAT_CAP_MS 10000 /* a held button stops repeating */
-#define SWITCHER_CAP  10000 /* the app switcher lets go of Command */
+#define SWITCHER_CAP  10000 /* a switcher lets go of its modifier */
+#define HELD_IDLE_MS  800   /* tab switching lets go of Control this long after the last press */
 #define POCKET_MS     (30 * 60 * 1000)
 #define TICK_MS       10
 
 #define BUTTONS 13
 
-enum kind { K_NONE, K_TAP_HOLD, K_REPEAT, K_SWITCHER };
+enum kind { K_NONE, K_TAP_HOLD, K_REPEAT, K_SWITCHER, K_HELD_TAB };
 enum act { A_NONE, A_KEY, A_CLICK, A_POCKET, A_STATUS };
 
 struct action {
@@ -75,16 +76,17 @@ struct state_map {
 #define REPEAT(t, d, i)      {K_REPEAT, t, NONE_ACT, d, i, NONE_ACT, 0, 0}
 #define REPEAT_FAST(t, f)    {K_REPEAT, t, NONE_ACT, 400, 60, f, 1000, 150}
 #define SWITCHER(t)          {K_SWITCHER, t, NONE_ACT, 500, 300, NONE_ACT, 0, 0}
+#define HELD_TAB(t)          {K_HELD_TAB, t, NONE_ACT, 500, 400, NONE_ACT, 0, 0}
 #define NOTHING              {K_NONE, NONE_ACT, NONE_ACT, 0, 0, NONE_ACT, 0, 0}
 
 /* The Mac's map (the remote-route plan's reconciled table), by button bit; [0] without the layer, [1] with it. */
 static const struct state_map map[BUTTONS][2] = {
 	/* TV: Mission Control, Raycast or Spotlight; App Exposé, the status line. */
 	[0] = {TAP_HOLD(KEY(M_CTRL, U_UP), KEY(M_GUI, U_SPACE)), TAP_HOLD(KEY(M_CTRL, U_DOWN), STATUS)},
-	/* Volume up: next tab; the app switcher, next. */
-	[1] = {REPEAT(KEY(M_CTRL, U_TAB), 500, 400), SWITCHER(KEY(M_GUI, U_TAB))},
-	/* Volume down: previous tab; the app switcher, previous. */
-	[2] = {REPEAT(KEY(M_CTRL | M_SHIFT, U_TAB), 500, 400), SWITCHER(KEY(M_GUI | M_SHIFT, U_TAB))},
+	/* Volume up: next tab, Control held between presses (an app's recent-first tab list); the app switcher, next. */
+	[1] = {HELD_TAB(KEY(M_CTRL, U_TAB)), SWITCHER(KEY(M_GUI, U_TAB))},
+	/* Volume down: previous tab, the same; the app switcher, previous. */
+	[2] = {HELD_TAB(KEY(M_CTRL | M_SHIFT, U_TAB)), SWITCHER(KEY(M_GUI | M_SHIFT, U_TAB))},
 	/* Centre: click, Return; right click, Return. */
 	[3] = {TAP_HOLD(CLICK(1), KEY(0, U_RETURN)), TAP_HOLD(CLICK(2), KEY(0, U_RETURN))},
 	/* Power: Escape, lock screen; close tab or window, the pocket lock. */
@@ -124,8 +126,12 @@ static uint16_t prev;
 static atomic_t raw;
 static bool play_down, play_used;
 static int64_t play_at;
-static bool switcher;
-static int64_t switcher_at;
+/* A switcher holds one modifier between presses: Command for the app switcher (while the layer is held), Control for
+ * tab switching (until HELD_IDLE_MS after the last press, so an app with a recent-first list shows it and the release
+ * picks).
+ */
+static uint8_t held;
+static int64_t held_at, held_last;
 static bool pocket;
 static atomic_t reset_pending;
 
@@ -166,20 +172,27 @@ static void tap_keys(uint8_t mods, uint8_t key)
 	out->keys(0, 0);
 }
 
+static bool is_switch(int i, bool layer)
+{
+	uint8_t kind = map[i][layer ? 1 : 0].kind;
+
+	return kind == K_SWITCHER || kind == K_HELD_TAB;
+}
+
 static void end_switcher(void)
 {
-	if (!switcher) {
+	if (!held) {
 		return;
 	}
-	switcher = false;
+	note("switcher: modifier 0x%02x up", held);
+	held = 0;
 	out->keys(0, 0);
-	/* A ring button still held must not go on repeating as a whole Cmd+Tab. */
+	/* A button still held must not go on repeating as a whole Cmd+Tab or Ctrl+Tab. */
 	for (int i = 0; i < BUTTONS; i++) {
-		if (bs[i].down && map[i][bs[i].layer ? 1 : 0].kind == K_SWITCHER) {
+		if (bs[i].down && is_switch(i, bs[i].layer)) {
 			bs[i].down = false;
 		}
 	}
-	note("app switcher: Command up");
 }
 
 static void set_pocket(bool on)
@@ -203,10 +216,11 @@ static void fire(const struct action *a, const char *why)
 {
 	switch (a->type) {
 	case A_KEY:
-		if (switcher) {
-			/* Within the app switcher Command stays down: Tab or Shift+Tab, then back to Command alone. */
+		if (held) {
+			/* Within a switcher its modifier stays down: Tab or Shift+Tab, then back to the modifier alone. */
 			out->keys(a->mods, a->key);
-			out->keys(M_GUI, 0);
+			out->keys(held, 0);
+			held_last = k_uptime_get();
 		} else {
 			tap_keys(a->mods, a->key);
 		}
@@ -250,10 +264,13 @@ static void press(int i, int64_t t)
 {
 	uint16_t bit = BIT(i);
 	bool layer = play_down;
-	const struct state_map *m;
+	const struct state_map *m = &map[i][layer ? 1 : 0];
 
-	if (switcher && map[i][1].kind != K_SWITCHER) {
+	if (held == M_GUI && m->kind != K_SWITCHER) {
 		return; /* Command is down: only walking through apps */
+	}
+	if (held == M_CTRL && m->kind != K_HELD_TAB) {
+		end_switcher(); /* any other button lets go of Control first: never Ctrl+arrow (it switches desktops) */
 	}
 	if (play_down) {
 		play_used = true;
@@ -261,24 +278,26 @@ static void press(int i, int64_t t)
 	if (pocket && !((bit == REMOTE_POWER || bit == REMOTE_TV) && layer)) {
 		return; /* only the chord that ends the lock, and the status line (to see why nothing answers) */
 	}
-	m = &map[i][layer ? 1 : 0];
 	if (m->kind == K_NONE) {
 		return;
 	}
 	bs[i] = (struct bstate){.down = true, .layer = layer, .at = t, .next = t + m->delay_ms};
 	if (m->kind == K_REPEAT) {
 		fire(&m->tap, "press");
-	} else if (m->kind == K_SWITCHER) {
-		if (!switcher) {
+	} else if (m->kind == K_SWITCHER || m->kind == K_HELD_TAB) {
+		uint8_t mod = m->kind == K_SWITCHER ? M_GUI : M_CTRL;
+
+		if (held != mod) {
+			end_switcher();
 			for (int j = 0; j < BUTTONS; j++) {
 				if (j != i) {
-					bs[j].down = false; /* nothing else fires with Command down */
+					bs[j].down = false; /* nothing else fires with the modifier down */
 				}
 			}
-			out->keys(M_GUI, 0);
-			switcher = true;
-			switcher_at = t;
-			note("app switcher: Command down");
+			out->keys(mod, 0);
+			held = mod;
+			held_at = t;
+			note("switcher: modifier 0x%02x down", mod);
 		}
 		fire(&m->tap, "switch");
 	}
@@ -305,10 +324,15 @@ static void play_change(bool down, int64_t t)
 		play_at = t;
 		/* Pressed while something else is held: a chord, never a Return. */
 		play_used = (prev & ~REMOTE_PLAY) != 0;
+		if (held == M_CTRL) {
+			end_switcher(); /* another button: tab switching ends */
+		}
 		return;
 	}
 	play_down = false;
-	end_switcher();
+	if (held == M_GUI) {
+		end_switcher(); /* the layer let go: the app switcher picks */
+	}
 	if (!play_used && !pocket && t - play_at < PLAY_TAP_MS) {
 		tap_keys(0, U_RETURN);
 		note("tap Play/Pause: Return");
@@ -337,7 +361,9 @@ static void handle(uint16_t now, int64_t t)
 		}
 		if ((changed & REMOTE_PLAY) && !(now & REMOTE_PLAY)) {
 			play_down = false;
-			end_switcher();
+			if (held == M_GUI) {
+				end_switcher();
+			}
 		}
 		return;
 	}
@@ -387,10 +413,20 @@ static void tick(struct k_work *work)
 			}
 		}
 	}
-	if (switcher && t - switcher_at >= SWITCHER_CAP) {
+	if (held == M_CTRL && t - held_last >= HELD_IDLE_MS) {
+		bool pressing = false;
+
+		for (int i = 0; i < BUTTONS; i++) {
+			pressing |= bs[i].down && map[i][bs[i].layer ? 1 : 0].kind == K_HELD_TAB;
+		}
+		if (!pressing) {
+			end_switcher(); /* tab switching: the release picks */
+		}
+	}
+	if (held && t - held_at >= SWITCHER_CAP) {
 		end_switcher();
 	}
-	if (active || switcher) {
+	if (active || held) {
 		k_work_reschedule(&tick_work, K_MSEC(TICK_MS));
 	}
 }
