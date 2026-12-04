@@ -420,7 +420,7 @@ static void start_advertising(struct k_work *work)
  */
 static void touch_command(const char *arg)
 {
-	char tuning[200];
+	char tuning[320];
 	char name[12];
 	int value;
 
@@ -585,11 +585,15 @@ static void hid_command(char *arg)
 			struct bt_conn *conn = hog_peer(i);
 			char addr[BT_ADDR_LE_STR_LEN] = "empty";
 
+			struct bt_conn_info info = {0};
+
 			if (conn) {
 				bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
+				bt_conn_get_info(conn, &info);
 			}
-			serial_out_line("SAY hid slot %d: %s%s", i, addr,
-					conn ? (hog_peer_subscribed(i) ? ", keyboard notifications on" : ", not subscribed") : "");
+			serial_out_line("SAY hid slot %d: %s%s, interval %u us, latency %u, timeout %u0 ms", i, addr,
+					conn ? (hog_peer_subscribed(i) ? ", keyboard notifications on" : ", not subscribed") : "",
+					info.le.interval_us, info.le.latency, info.le.timeout);
 		}
 		return;
 	}

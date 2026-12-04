@@ -3,11 +3,19 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * The frame layout, as measured on remote firmware 0x0033 (the remote-route plan, its touch test): byte 0 is 0x32,
- * bytes 1-2 a counter, byte 3 flags, then 7 bytes a finger: X and Y as signed 12-bit numbers (X grows to the right, Y
- * upward), then size and pressure, then a byte that tells touch from hover (about 25 to 37 touching, 3 to 14 with the
- * finger a few millimetres away, where size and pressure stay as high as a touch). The centre rests near (-340, -400)
- * and the edge is about 390 units out. A click shows one frame of zero size and pressure: that is skipped, not taken
- * as a lift.
+ * bytes 1-2 a counter (2 counts a millisecond; frames 14 to 16 ms apart), byte 3 flags, then 7 bytes a finger: X and Y
+ * as signed 12-bit numbers (X grows to the right, Y upward), then size and pressure, then a byte that tells touch from
+ * hover (about 25 to 37 touching, 3 to 14 with the finger a few millimetres away, where size and pressure stay as high
+ * as a touch). The centre rests near (-340, -400) and the edge is about 390 units out. A click shows one frame of zero
+ * size and pressure: that is skipped, not taken as a lift.
+ *
+ * Measured on L's remote (the plan's §5.4 and the tuning section): mid-touch the touch byte moves by at most 1 a frame
+ * almost always, and a resting finger's position by 0 to 2 units; as the finger lifts, the touch byte falls by 3 to 13
+ * a frame while the reported position slides (median 5.5 units a frame in the last kept frames, against 0 mid-touch).
+ * So a falling touch byte freezes the pointer (the lift guard). Replayed on the logged touches (touch_sim and the plan's
+ * tuning section): the lift guard took the motion during lift-offs from 116 px to 0, and the smooth speed curve took
+ * the drift while resting from 157 px to 107; the adaptive filter (filter 1) did no better than a fixed 40 % share and
+ * made swipes less even, so the fixed share is the default.
  */
 
 #include <errno.h>
@@ -25,20 +33,20 @@
 #define LIFT_MS       40  /* no frame for this long: the finger has lifted */
 #define SETTLE_FRAMES 2   /* the first frames of a touch move while the finger lands */
 #define FREEZE_MS     150 /* after a button comes up */
+#define FRAME_MS      15.0f
 
 #define BUTTONS_FREEZE (REMOTE_CENTRE | REMOTE_UP | REMOTE_RIGHT | REMOTE_DOWN | REMOTE_LEFT)
 
 struct frame {
 	int16_t x, y;
-	uint8_t size, pressure;
+	uint16_t count;
+	uint8_t contact;
 	int64_t at;
 };
 
 static const struct touchpad_output *out;
 
 /* Tuning (see touchpad.h). */
-static int gain = 80;
-static int accel = 2;
 static int step = 55;
 static int angle = 350;
 static int edge = 270;
@@ -47,20 +55,33 @@ static bool invert;
 static bool off;
 static int min_contact = 18;  /* byte 9 of a finger: below this, a finger hovering near the pad, not touching */
 static bool circle;           /* edge scroll: off, so the whole pad points */
-static int smooth = 40;       /* percent of each new reading taken (100: none) */
-static int deadzone = 5;      /* pointer travel, in pad units, that must add up before the pointer moves */
+static int deadzone = 3;      /* pointer travel, in pad units, that must add up before the pointer moves */
+static int filter = 0;        /* 0: a fixed share of each reading ("smooth"); 1: adaptive (1 euro) */
+static int smooth = 40;       /* filter 0: percent of each new reading taken */
+static int fcmin = 20;        /* filter 1: cut-off when still, tenths of a hertz */
+static int beta = 100;        /* filter 1: cut-off rise with speed, ten-thousandths of a hertz per unit a second */
+static int curve = 1;         /* 1: gain rises smoothly with speed between v0 and v1; 0: gain + accel x step */
+static int gmin = 55, gmax = 240;  /* curve 1: pixels a pad unit, in hundredths, slow and fast */
+static int v0 = 200, v1 = 2000;    /* curve 1: pad units a second where the gain starts and stops rising */
+static int gain = 80, accel = 2;   /* curve 0 */
+static int lift = 1;          /* 1: freeze while the touch byte falls (the finger lifting) */
 
 /* One touch. */
 static bool touching;
 static int64_t last_at;
-static int16_t last_x, last_y;
+static uint16_t last_count;
+static uint8_t last_contact;
+static bool falling;
 static int frames;
 static bool edge_touch;
-static int sx, sy;             /* the smoothed position, in hundredths of a pad unit */
-static int moved_x, moved_y;   /* pointer travel since the touch began or the pointer last rested */
+static float fx, fy;           /* the filtered position */
+static float vx, vy;           /* its filtered speed, units a second */
+static float last_fx, last_fy; /* the filtered position last frame */
+static float raw_x, raw_y;     /* the last raw reading */
+static float moved;            /* pointer travel since the touch began or the pointer last rested */
 static bool pointer_live;      /* travel has passed the dead zone */
-static int rem_x, rem_y;       /* pointer movement below a pixel, in hundredths */
-static int acc_wheel, acc_pan; /* finger-scroll travel not yet a step */
+static float rem_x, rem_y;     /* pointer movement below a pixel */
+static float acc_wheel, acc_pan; /* finger-scroll travel not yet a step */
 static int acc_angle;          /* edge-scroll turn not yet a step, in milliradians */
 
 static atomic_t buttons;
@@ -80,33 +101,62 @@ static int8_t clamp8(int v)
 	return CLAMP(v, -127, 127);
 }
 
-static void pointer(int dx, int dy)
+static float absf(float v)
+{
+	return v < 0 ? -v : v;
+}
+
+/* Speed from its two components without a square root: max + min / 2 (within about 12 %). */
+static float speed2(float a, float b)
+{
+	a = absf(a);
+	b = absf(b);
+	return a > b ? a + b / 2 : b + a / 2;
+}
+
+/* The share of a new reading a low-pass filter with this cut-off takes, at this frame interval. */
+static float alpha(float cutoff_hz, float dt_s)
+{
+	float tau = 1.0f / (6.2831853f * cutoff_hz);
+
+	return 1.0f / (1.0f + tau / dt_s);
+}
+
+static float gain_at(float speed)
+{
+	if (curve == 0) {
+		/* The first curve: gain + accel x (the frame's step in units). */
+		return MIN(gain + accel * speed * FRAME_MS / 1000.0f, 400.0f) / 100.0f;
+	}
+	float t = (speed - v0) / (float)MAX(v1 - v0, 1);
+
+	t = CLAMP(t, 0.0f, 1.0f);
+	t = t * t * (3 - 2 * t); /* smoothstep */
+	return (gmin + (gmax - gmin) * t) / 100.0f;
+}
+
+static void pointer(float dx, float dy, float speed)
 {
 	if (!pointer_live) {
-		moved_x += dx;
-		moved_y += dy;
-		if (abs(moved_x) + abs(moved_y) < deadzone) {
+		moved += absf(dx) + absf(dy);
+		if (moved < deadzone) {
 			return;
 		}
 		pointer_live = true;
-		dx = moved_x;
-		dy = moved_y;
 	}
-	int speed = abs(dx) + abs(dy);
-	int g = MIN(gain + accel * speed, 400);
-	int mx = dx * g + rem_x;
-	int my = -dy * g + rem_y; /* the pad's Y grows upward, the screen's downward */
+	float g = gain_at(speed);
+	float mx = dx * g + rem_x;
+	float my = -dy * g + rem_y; /* the pad's Y grows upward, the screen's downward */
+	int ix = (int)mx, iy = (int)my;
 
-	rem_x = mx % 100;
-	rem_y = my % 100;
-	mx /= 100;
-	my /= 100;
-	if (mx || my) {
-		out->move(clamp8(mx), clamp8(my));
+	rem_x = mx - ix;
+	rem_y = my - iy;
+	if (ix || iy) {
+		out->move(clamp8(ix), clamp8(iy));
 	}
 }
 
-static void finger_scroll(int dx, int dy)
+static void finger_scroll(float dx, float dy)
 {
 	int wheel = 0, pan = 0;
 
@@ -133,10 +183,10 @@ static void finger_scroll(int dx, int dy)
 	}
 }
 
-static void edge_scroll(int x, int y)
+static void edge_scroll(int lx, int ly, int x, int y)
 {
 	/* The turn between the last two readings, about the centre: sin of the angle = cross / (|a| |b|). */
-	int ax = last_x - cx, ay = last_y - cy, bx = x - cx, by = y - cy;
+	int ax = lx - cx, ay = ly - cy, bx = x - cx, by = y - cy;
 	int64_t cross = (int64_t)ax * by - (int64_t)ay * bx;
 	int64_t r2 = (int64_t)ax * ax + (int64_t)ay * ay;
 	int wheel = 0;
@@ -161,47 +211,72 @@ static void edge_scroll(int x, int y)
 static void handle(const struct frame *f)
 {
 	bool new_touch = !touching || f->at - last_at > LIFT_MS;
-	int x, y, dx, dy;
+	float dt, dx, dy, speed;
 
 	if (new_touch) {
 		int ex = f->x - cx, ey = f->y - cy;
 
 		touching = true;
 		frames = 0;
-		rem_x = rem_y = acc_wheel = acc_pan = acc_angle = 0;
-		moved_x = moved_y = 0;
+		falling = false;
+		rem_x = rem_y = acc_wheel = acc_pan = 0;
+		acc_angle = 0;
+		moved = 0;
 		pointer_live = false;
 		edge_touch = circle && ex * ex + ey * ey > edge * edge;
-		sx = f->x * 100;
-		sy = f->y * 100;
-		last_x = f->x;
-		last_y = f->y;
+		fx = last_fx = raw_x = f->x;
+		fy = last_fy = raw_y = f->y;
+		vx = vy = 0;
+		last_count = f->count;
+		last_contact = f->contact;
 		last_at = f->at;
 		return;
 	}
-	/* Smooth: take a share of each new reading, keeping the rest of the last. */
-	sx += (f->x * 100 - sx) * smooth / 100;
-	sy += (f->y * 100 - sy) * smooth / 100;
-	x = sx / 100;
-	y = sy / 100;
-	dx = x - last_x;
-	dy = y - last_y;
+	/* The remote's own clock: arrival times bunch now and then (two frames in one radio event). */
+	dt = ((uint16_t)(f->count - last_count)) / 2000.0f;
+	if (dt < 0.004f || dt > 0.06f) {
+		dt = FRAME_MS / 1000.0f;
+	}
+	if (filter == 1) {
+		vx += alpha(1.0f, dt) * ((f->x - raw_x) / dt - vx);
+		vy += alpha(1.0f, dt) * ((f->y - raw_y) / dt - vy);
+		float a = alpha(fcmin / 10.0f + beta / 10000.0f * speed2(vx, vy), dt);
+
+		fx += a * (f->x - fx);
+		fy += a * (f->y - fy);
+	} else {
+		fx += (f->x - fx) * smooth / 100.0f;
+		fy += (f->y - fy) * smooth / 100.0f;
+		vx = (fx - last_fx) / dt;
+		vy = (fy - last_fy) / dt;
+	}
+	dx = fx - last_fx;
+	dy = fy - last_fy;
+	speed = speed2(vx, vy);
+	/* The lift guard: a touch byte falling by 3 or more, and still falling, is the finger leaving. */
+	falling = lift && (f->contact + 2 < last_contact || (falling && f->contact < last_contact));
 	frames++;
 	if ((atomic_get(&buttons) & REMOTE_SIRI) || keymap_pocket_locked() || off) {
 		/* nothing while dictating or locked */
 	} else if ((atomic_get(&buttons) & BUTTONS_FREEZE) || f->at < freeze_until || frames <= SETTLE_FRAMES) {
 		/* a click pressing through the glass, or the finger landing: the dead zone applies again after */
-		moved_x = moved_y = 0;
+		moved = 0;
 		pointer_live = false;
+	} else if (falling) {
+		/* the finger lifting: its reading slides */
 	} else if (keymap_layer_held()) {
 		finger_scroll(dx, dy);
 	} else if (edge_touch) {
-		edge_scroll(x, y);
+		edge_scroll((int)last_fx, (int)last_fy, (int)fx, (int)fy);
 	} else {
-		pointer(dx, dy);
+		pointer(dx, dy, speed);
 	}
-	last_x = x;
-	last_y = y;
+	last_fx = fx;
+	last_fy = fy;
+	raw_x = f->x;
+	raw_y = f->y;
+	last_count = f->count;
+	last_contact = f->contact;
 	last_at = f->at;
 }
 
@@ -230,17 +305,17 @@ void touchpad_frame(const uint8_t *data, uint16_t len)
 	if (len < 11 || data[0] != 0x32) {
 		return;
 	}
-	f.x = s12(data[4] | (data[5] & 0x0F) << 8);
-	f.y = s12(data[5] >> 4 | data[6] << 4);
-	f.size = data[7];
-	f.pressure = data[8];
-	f.at = k_uptime_get();
-	if (f.size == 0 && f.pressure == 0) {
+	if (data[7] == 0 && data[8] == 0) {
 		return; /* the empty frame a click shows: not a lift */
 	}
 	if (data[9] < min_contact) {
 		return; /* a finger hovering a few millimetres away: size and pressure stay high, byte 9 drops */
 	}
+	f.x = s12(data[4] | (data[5] & 0x0F) << 8);
+	f.y = s12(data[5] >> 4 | data[6] << 4);
+	f.count = data[1] | data[2] << 8;
+	f.contact = data[9];
+	f.at = k_uptime_get();
 	if (k_msgq_put(&touch_frames, &f, K_NO_WAIT) == 0) {
 		k_work_submit(&process_work);
 	}
@@ -262,10 +337,12 @@ int touchpad_set(const char *name, int value)
 		int *value;
 		int min, max;
 	} knobs[] = {
-		{"gain", &gain, 10, 1000}, {"accel", &accel, 0, 50}, {"step", &step, 5, 500},
-		{"angle", &angle, 50, 3000}, {"edge", &edge, 0, 2000}, {"cx", &cx, -2048, 2047},
-		{"cy", &cy, -2048, 2047}, {"contact", &min_contact, 0, 255},
-		{"smooth", &smooth, 10, 100}, {"deadzone", &deadzone, 0, 100},
+		{"step", &step, 5, 500}, {"angle", &angle, 50, 3000}, {"edge", &edge, 0, 2000},
+		{"cx", &cx, -2048, 2047}, {"cy", &cy, -2048, 2047}, {"contact", &min_contact, 0, 255},
+		{"deadzone", &deadzone, 0, 100}, {"filter", &filter, 0, 1}, {"smooth", &smooth, 10, 100},
+		{"fcmin", &fcmin, 1, 300}, {"beta", &beta, 0, 2000}, {"curve", &curve, 0, 1},
+		{"gmin", &gmin, 5, 1000}, {"gmax", &gmax, 5, 2000}, {"v0", &v0, 0, 10000}, {"v1", &v1, 1, 20000},
+		{"gain", &gain, 10, 1000}, {"accel", &accel, 0, 50}, {"lift", &lift, 0, 1},
 	};
 
 	if (strcmp(name, "invert") == 0) {
@@ -291,7 +368,8 @@ int touchpad_set(const char *name, int value)
 
 void touchpad_describe(char *buf, int len)
 {
-	snprintf(buf, len, "gain %d accel %d step %d circle %d angle %d edge %d cx %d cy %d contact %d smooth %d "
-		 "deadzone %d invert %d off %d", gain, accel, step, circle, angle, edge, cx, cy, min_contact, smooth,
-		 deadzone, invert, off);
+	snprintf(buf, len, "filter %d fcmin %d beta %d smooth %d curve %d gmin %d gmax %d v0 %d v1 %d gain %d accel %d "
+		 "lift %d deadzone %d contact %d step %d circle %d angle %d edge %d cx %d cy %d invert %d off %d", filter,
+		 fcmin, beta, smooth, curve, gmin, gmax, v0, v1, gain, accel, lift, deadzone, min_contact, step, circle,
+		 angle, edge, cx, cy, invert, off);
 }

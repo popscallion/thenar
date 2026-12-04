@@ -31,13 +31,15 @@ void touchpad_frame(const uint8_t *data, uint16_t len);
 /* A button report from the remote (any thread): presses freeze the pointer. */
 void touchpad_buttons(uint16_t buttons);
 
-/* Tuning, by name: "gain" and "accel" (pointer, in hundredths), "step" (finger-scroll units a wheel step), "angle"
+/* Tuning, by name. The pointer: "filter" (1 adaptive, slow moves smoothed hard and fast ones barely; 0 a fixed share
+ * "smooth" percent of each reading), "fcmin" (filter 1's cut-off when still, tenths of a hertz) and "beta" (its rise
+ * with speed, ten-thousandths of a hertz per pad unit a second); "curve" (1: pixels a pad unit rise smoothly from
+ * "gmin" to "gmax", in hundredths, between "v0" and "v1" pad units a second; 0: "gain" + "accel" x the frame's step);
+ * "lift" (1 freezes the pointer while the touch byte falls, the finger leaving); "deadzone" (pad units the pointer must
+ * travel before it moves, after a touch lands or a click); "contact" (the touch-or-hover byte's lowest value that
+ * counts as a touch). Scrolling: "step" (finger-scroll units a wheel step), "circle" (1 turns edge scroll on), "angle"
  * (edge-scroll milliradians a step), "edge" (distance from the centre where a touch scrolls round), "cx" and "cy" (the
- * pad's centre), "contact" (the touch-or-hover byte's lowest value that counts as a touch), "circle" (1 turns edge
- * scroll on),
- * "smooth" (percent of each new reading taken; 100 is none), "deadzone" (pad units the pointer must travel before it
- * moves, after a touch lands or a click), "invert" (1 reverses both scroll directions), "off" (1 turns the touchpad
- * off). Returns 0, or -EINVAL.
+ * pad's centre), "invert" (1 reverses both scroll directions). "off" (1 turns the touchpad off). Returns 0, or -EINVAL.
  */
 int touchpad_set(const char *name, int value);
 
