@@ -9,6 +9,7 @@
 //
 //   syndactyl-c6-bridge [PORT] [--device NAME] [--verbose]
 //   syndactyl-c6-bridge --list        (the audio devices it can play into)
+//   syndactyl-c6-bridge --ports       (the Espressif boards it sees, and the port it would read)
 //   syndactyl-c6-bridge --input FILE [--wav OUT.wav]   (read board lines from a file or FIFO instead of a port; with
 //                                                       --wav, write the audio to a file instead of playing it)
 //   syndactyl-c6-bridge [PORT] --inject AUDIO   (a test of the whole receiver with no handheld: the recording goes to the
@@ -16,12 +17,16 @@
 //                                                sent them, pressing its key; the audio comes back and plays as usual,
 //                                                and the tool exits once that clip has played)
 //
-// PORT defaults to the one /dev/cu.usbmodem* there is.
+// PORT defaults to the board found by its USB identity (Espressif's USB serial unit), whatever port it is plugged into,
+// or else the one /dev/cu.usbmodem* there is. Name PORT only to choose between two boards: a named port is waited for
+// by that name, and the name changes with the USB port the board is plugged into.
 
 import AVFoundation
 import CoreAudio
 import Foundation
 import CoreGraphics
+import IOKit
+import IOKit.serial
 
 let sampleRate = 16_000.0
 
@@ -56,8 +61,13 @@ func parseOptions() -> Options {
         case "--list":
             for (_, name) in audioDevices() { print(name) }
             exit(0)
+        case "--ports":
+            // How the board is found: by its USB identity, else the only /dev/cu.usbmodem*.
+            print("Espressif boards: \((serialPorts(vendor: USBVendor.espressif)).joined(separator: ", "))")
+            print("chosen: \(currentPort(named: nil) ?? "none")")
+            exit(0)
         case "-h", "--help":
-            print("usage: syndactyl-c6-bridge [PORT] [--device NAME] [--verbose] [--inject AUDIO] | --list | --input FILE [--wav OUT.wav]")
+            print("usage: syndactyl-c6-bridge [PORT] [--device NAME] [--verbose] [--inject AUDIO] | --list | --ports | --input FILE [--wav OUT.wav]")
             exit(0)
         default:
             if arg.hasPrefix("-") { fail("unknown option: \(arg)") }
@@ -72,21 +82,61 @@ func fail(_ message: String) -> Never {
     exit(2)
 }
 
-func findPort() -> String {
-    // Started at login with the board unplugged: wait for it rather than quit (launchd would only start it again).
+/// The callout paths (/dev/cu.*) of the serial ports whose USB device has this vendor ID, sorted.
+func serialPorts(vendor: Int) -> [String] {
+    var found = [String]()
+    var iterator: io_iterator_t = 0
+    guard let matching = IOServiceMatching(kIOSerialBSDServiceValue),
+          IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS
+    else { return [] }
+    defer { IOObjectRelease(iterator) }
+    while true {
+        let service = IOIteratorNext(iterator)
+        if service == 0 { break }
+        defer { IOObjectRelease(service) }
+        guard let path = IORegistryEntryCreateCFProperty(
+            service, kIOCalloutDeviceKey as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String
+        else { continue }
+        let vid = IORegistryEntrySearchCFProperty(
+            service, kIOServicePlane, "idVendor" as CFString, kCFAllocatorDefault,
+            IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)) as? Int
+        if vid == vendor { found.append(path) }
+    }
+    return found.sorted()
+}
+
+/// The ESP32-C6's built-in USB serial unit (product 0x1001). A static, not a top-level constant: main.swift sets its
+/// top-level constants in order, and the options are read before this line.
+enum USBVendor { static let espressif = 0x303A }
+
+/// The board's port now, or nil: the named one if it exists; else the Espressif board on any USB port (the first, if
+/// there are several); else the only /dev/cu.usbmodem* there is.
+func currentPort(named: String?) -> String? {
+    if let named { return FileManager.default.fileExists(atPath: named) ? named : nil }
+    let boards = serialPorts(vendor: USBVendor.espressif)
+    if boards.count > 1 { print("several Espressif boards (\(boards.joined(separator: ", "))): using the first") }
+    if let board = boards.first { return board }
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: "/dev")) ?? []
+    let ports = names.filter { $0.hasPrefix("cu.usbmodem") }.sorted()
+    return ports.count == 1 ? "/dev/" + ports[0] : nil
+}
+
+/// Waits for the board's port; says once what it is waiting for, and which serial ports there are meanwhile. (Started
+/// at login with the board unplugged, the helper waits rather than quits: launchd would only start it again.)
+func waitForPort(named: String?) -> String {
     var said = false
     while true {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: "/dev")) ?? []
-        let ports = names.filter { $0.hasPrefix("cu.usbmodem") }.sorted()
-        if ports.count > 1 { fail("several ports (\(ports.joined(separator: ", "))): name the board's") }
-        if let port = ports.first { return "/dev/" + port }
+        if let port = currentPort(named: named) { return port }
         if !said {
-            print("no /dev/cu.usbmodem* port yet: waiting for the board to be plugged in")
+            let others = ((try? FileManager.default.contentsOfDirectory(atPath: "/dev")) ?? [])
+                .filter { $0.hasPrefix("cu.usbmodem") }.sorted().joined(separator: ", ")
+            print("waiting for \(named ?? "the board") to be plugged in (serial ports now: \(others.isEmpty ? "none" : others))")
             said = true
         }
-        sleep(2)
+        sleep(1)
     }
 }
+
 
 /// Opens the serial port raw: no echo, no line editing, no translation.
 func openPort(_ path: String) -> Int32 {
@@ -386,7 +436,7 @@ func print(_ text: String) {
     Swift.print("\(clock.string(from: Date())) \(text)")
 }
 let options = parseOptions()
-let portPath = options.input == nil ? (options.port ?? findPort()) : ""
+let portPath = options.input == nil ? waitForPort(named: options.port) : "" // a named port not there yet is waited for too
 
 let player: AudioSink = options.wav.map { WAVSink(path: $0) } ?? Player(deviceName: options.device)
 var fd: Int32
@@ -598,14 +648,14 @@ while true {
             clip = nil
         }
         var next: Int32 = -1
+        var path = ""
         while next < 0 {
             sleep(1)
-            let path = options.port ?? (try? FileManager.default.contentsOfDirectory(atPath: "/dev"))?
-                .filter { $0.hasPrefix("cu.usbmodem") }.sorted().first.map { "/dev/" + $0 } ?? portPath
+            path = waitForPort(named: options.port) // a replug may come back under another name (another USB port)
             next = tryOpenPort(path)
         }
         fd = next
-        print("the board is back")
+        print("the board is back, on \(path)")
         continue
     }
     if n == 0 {
