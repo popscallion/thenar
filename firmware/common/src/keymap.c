@@ -40,7 +40,7 @@
 #define PLAY_TAP_MS   300   /* Play/Pause released sooner, with nothing else pressed, is Return */
 #define REPEAT_CAP_MS 10000 /* a held button stops repeating */
 #define SWITCHER_CAP  10000 /* a switcher lets go of its modifier */
-#define HELD_IDLE_MS  800   /* tab switching lets go of Control this long after the last press */
+#define HELD_IDLE_MS  500   /* tab switching lets go of Control this long after the last press */
 #define POCKET_MS     (30 * 60 * 1000)
 #define TICK_MS       10
 
@@ -83,10 +83,10 @@ struct state_map {
 static const struct state_map map[BUTTONS][2] = {
 	/* TV: Mission Control, Raycast or Spotlight; App Exposé, the status line. */
 	[0] = {TAP_HOLD(KEY(M_CTRL, U_UP), KEY(M_GUI, U_SPACE)), TAP_HOLD(KEY(M_CTRL, U_DOWN), STATUS)},
-	/* Volume up: next tab, Control held between presses (an app's recent-first tab list); the app switcher, next. */
-	[1] = {HELD_TAB(KEY(M_CTRL, U_TAB)), SWITCHER(KEY(M_GUI, U_TAB))},
-	/* Volume down: previous tab, the same; the app switcher, previous. */
-	[2] = {HELD_TAB(KEY(M_CTRL | M_SHIFT, U_TAB)), SWITCHER(KEY(M_GUI | M_SHIFT, U_TAB))},
+	/* Volume up: previous tab, Control held between presses (an app's recent-first tab list); the app switcher, next. */
+	[1] = {HELD_TAB(KEY(M_CTRL | M_SHIFT, U_TAB)), SWITCHER(KEY(M_GUI, U_TAB))},
+	/* Volume down: next tab, the same; the app switcher, previous. */
+	[2] = {HELD_TAB(KEY(M_CTRL, U_TAB)), SWITCHER(KEY(M_GUI | M_SHIFT, U_TAB))},
 	/* Centre: click, Return; right click, Return. */
 	[3] = {TAP_HOLD(CLICK(1), KEY(0, U_RETURN)), TAP_HOLD(CLICK(2), KEY(0, U_RETURN))},
 	/* Power: Escape, lock screen; close tab or window, the pocket lock. */
