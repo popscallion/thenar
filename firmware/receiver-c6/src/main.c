@@ -13,7 +13,8 @@
  *
  * Console commands, one a line on the same serial port: "key tap [ms]", "key down", "key up", "tail [ms]", "stats",
  * "events [clear]", "hid ...", "host [S|all]", "touch [log on|off | NAME VALUE]", "remote pair [s]", "remote forget",
- * "remote", "unpair" (forget every bond, the remote's included). Answers come back as "SYN SAY ..." lines.
+ * "remote capfix 0-3" (what to try when the remote's audio stops while Siri is held), "remote", "unpair" (forget every
+ * bond, the remote's included). Answers come back as "SYN SAY ..." lines.
  */
 
 #include <errno.h>
@@ -146,6 +147,7 @@ static int sink_key(bool down)
 {
 	if (down) {
 		clip_usage = keymap_layer_held() ? KEY_RIGHT_GUI : dictation_key;
+		serial_out_line("USE %s", clip_usage == KEY_RIGHT_GUI ? "L+siri.hold" : "siri.hold");
 	}
 	int err = hog_key(clip_usage ? clip_usage : dictation_key, down);
 
@@ -225,6 +227,17 @@ static void map_pocket_changed(bool on)
 	settings_save_one("syndactyl/pocket", &value, sizeof(value));
 }
 
+/* The usage log: one "SYN USE ..." line an action, kept by the helper (receiver-c6/host). */
+static void map_use(const char *what)
+{
+	serial_out_line("USE %s", what);
+}
+
+static void pad_touch_done(int ms, int px, int scroll, int circle, bool drag)
+{
+	serial_out_line("USE touch %d ms %d px %d scroll %d circle%s", ms, px, scroll, circle, drag ? " drag" : "");
+}
+
 static int pad_move(int8_t dx, int8_t dy)
 {
 	return hog_mouse_motion(dx, dy, 0, 0);
@@ -244,6 +257,7 @@ static const struct touchpad_output pad_output = {
 	.move = pad_move,
 	.scroll = pad_scroll,
 	.trace = pad_trace,
+	.touch_done = pad_touch_done,
 };
 
 static const struct keymap_output map_output = {
@@ -253,6 +267,7 @@ static const struct keymap_output map_output = {
 	.status = say_status,
 	.note = map_note,
 	.pocket_changed = map_pocket_changed,
+	.use = map_use,
 };
 
 static bool remote_dictation_allowed(void)
@@ -800,8 +815,10 @@ static void run_command(char *line)
 			siri_remote_pair(s >= 10 && s <= 600 ? (uint32_t)s : PAIR_WINDOW_S);
 		} else if (strcmp(arg, "forget") == 0) {
 			siri_remote_forget();
+		} else if (strncmp(arg, "capfix ", 7) == 0) {
+			siri_remote_set_capfix((int)strtol(arg + 7, NULL, 10));
 		} else {
-			serial_out_line("SAY usage: remote | remote pair [s] | remote forget");
+			serial_out_line("SAY usage: remote | remote pair [s] | remote forget | remote capfix 0-3");
 		}
 	} else if (strcmp(line, "unpair") == 0) {
 		siri_remote_forget();
@@ -809,7 +826,7 @@ static void run_command(char *line)
 	} else if (line[0] != '\0') {
 		serial_out_line("SAY commands: key tap [ms], key down, key up, key use f18|ropt, tail [ms], stats, "
 				"events [clear], hid ..., host [S|all], touch [log on|off | NAME VALUE], remote pair [s], "
-				"remote forget, remote, unpair, inject <base64>");
+				"remote forget, remote capfix 0-3, remote, unpair, inject <base64>");
 	}
 }
 

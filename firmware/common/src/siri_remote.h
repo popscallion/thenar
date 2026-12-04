@@ -82,6 +82,12 @@ void siri_remote_pair(uint32_t window_s);
  */
 void siri_remote_set_paused(bool paused);
 
+/* Experiments past the remote's 60 s audio limit, tried when its audio stops while Siri is still held: 0 nothing (the
+ * default, not saved), 1 its audio notifications off and on again, 2 the unlock write again, 3 both. The results are
+ * notes: "capfix ...", "audio back ...".
+ */
+void siri_remote_set_capfix(int mode);
+
 /* Forget the paired remote: disconnect, delete its bond and stop reconnecting. */
 void siri_remote_forget(void);
 

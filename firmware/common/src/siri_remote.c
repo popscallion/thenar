@@ -124,6 +124,22 @@ static K_WORK_DELAYABLE_DEFINE(stall_work, stall_step);
 #define STALL_MS 1000
 static int64_t pressed_at;
 static uint32_t clip_frames;
+static bool stalled;      /* the stall note fired for this clip and no audio has come since */
+static int64_t stalled_at;
+
+/* Experiments past the remote's 60 s audio limit (siri_remote_set_capfix): what to try when its audio stops while Siri
+ * is still held. 0 nothing; 1 the audio notifications off and on again (two writes to their CCC); 2 the unlock write
+ * (F0 00) again; 3 off, unlock, on. Only the exact unlock bytes are ever written to that characteristic: the same
+ * feature report is where an Apple TV stores learned IR codes in the remote.
+ */
+static int capfix;
+static struct bt_gatt_write_params capfix_write;
+static const uint8_t ccc_off[] = {0x00, 0x00};
+static const uint8_t ccc_on[] = {0x01, 0x00};
+enum capfix_op { OP_END, OP_CCC_OFF, OP_UNLOCK, OP_CCC_ON };
+static const uint8_t capfix_plans[4][4] = {
+	{OP_END}, {OP_CCC_OFF, OP_CCC_ON, OP_END}, {OP_UNLOCK, OP_END}, {OP_CCC_OFF, OP_UNLOCK, OP_CCC_ON, OP_END}};
+static int capfix_mode, capfix_pos;
 static void pair_window_end(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(pair_window_work, pair_window_end);
 
@@ -216,15 +232,70 @@ static void tail_step(struct k_work *work)
 	k_mutex_unlock(&lock);
 }
 
+static void capfix_send(void);
+
+static void capfix_written(struct bt_conn *conn, uint8_t err, struct bt_gatt_write_params *params)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(params);
+	if (err) {
+		note("capfix: step %d refused (ATT 0x%02x)", capfix_pos + 1, err);
+	}
+	capfix_pos++;
+	capfix_send();
+}
+
+/* Send the plan's next write, or say it is done. */
+static void capfix_send(void)
+{
+	uint8_t op = capfix_plans[capfix_mode][capfix_pos];
+	const uint8_t *data;
+	uint16_t handle;
+
+	if (op == OP_END) {
+		note("capfix %d: writes done", capfix_mode);
+		return;
+	}
+	if (op == OP_UNLOCK) {
+		data = magic_unlock;
+		handle = magic_value;
+	} else {
+		data = op == OP_CCC_OFF ? ccc_off : ccc_on;
+		handle = sub_audio.ccc_handle;
+	}
+	if (remote_conn == NULL || handle == 0) {
+		note("capfix: no %s handle", op == OP_UNLOCK ? "unlock" : "audio CCC");
+		return;
+	}
+	capfix_write.func = capfix_written;
+	capfix_write.handle = handle;
+	capfix_write.offset = 0;
+	capfix_write.data = data;
+	capfix_write.length = 2;
+	if (bt_gatt_write(remote_conn, &capfix_write) != 0) {
+		note("capfix: step %d not sent", capfix_pos + 1);
+	}
+}
+
 static void stall_step(struct k_work *work)
 {
+	bool fix = false;
+
 	ARG_UNUSED(work);
 	k_mutex_lock(&lock, K_FOREVER);
 	if (clip_open && siri_down) {
 		note("no audio for %d ms while the Siri button is still down: clip %u, %u frames, %lld ms after the press",
 		     STALL_MS, clip_id, clip_frames, last_frame_at - pressed_at);
+		stalled = true;
+		stalled_at = k_uptime_get();
+		fix = capfix != 0;
 	}
 	k_mutex_unlock(&lock);
+	if (fix) {
+		capfix_mode = capfix;
+		capfix_pos = 0;
+		capfix_send();
+	}
 }
 
 static void on_buttons(uint16_t buttons)
@@ -249,6 +320,7 @@ static void on_buttons(uint16_t buttons)
 		last_frame_at = k_uptime_get();
 		pressed_at = last_frame_at;
 		clip_frames = 0;
+		stalled = false;
 		note("Siri down: clip %u", clip_id);
 		k_work_reschedule(&stall_work, K_MSEC(STALL_MS));
 		sink->clip_start(clip_id);
@@ -284,6 +356,18 @@ static void on_audio(const uint8_t *data, uint16_t len)
 	if (clip_open) {
 		if (have_seq && seq != next_seq) {
 			stats.lost_frames += (uint16_t)(seq - next_seq);
+		}
+		if (!have_seq || stalled) {
+			/* The first frame of a clip, or the first after a stall: its sequence number and the two header bytes
+			 * one decoder calls a stream or session id, to see whether audio came back as a new stream.
+			 */
+			note("clip %u: %s frame seq %u, header %02x %02x", clip_id, stalled ? "first new" : "first", seq,
+			     data[0], data[1]);
+			if (stalled) {
+				note("audio back %lld ms after the stall note, %u frames so far", k_uptime_get() - stalled_at,
+				     clip_frames);
+				stalled = false;
+			}
 		}
 		have_seq = true;
 		next_seq = seq + 1;
@@ -916,6 +1000,12 @@ void siri_remote_set_paused(bool on)
 	}
 	k_mutex_unlock(&lock);
 	note(on ? "paused: the computer is not listening" : "resumed");
+}
+
+void siri_remote_set_capfix(int mode)
+{
+	capfix = mode >= 0 && mode <= 3 ? mode : 0;
+	note("capfix %d", capfix);
 }
 
 void siri_remote_get_stats(struct siri_remote_stats *out)
