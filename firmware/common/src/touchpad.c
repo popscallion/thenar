@@ -53,12 +53,15 @@ static const struct touchpad_output *out;
 /* Tuning (see touchpad.h). */
 static int step = 55;
 static int angle = 350;
-static int edge = 320;        /* the rim: a touch landing farther out than this may be an edge scroll */
+static int edge = 260;        /* circle 1: a touch landing farther out than this may be an edge scroll */
 static int cx = -354, cy = -412; /* the centre of the circle L traced round the rim (touch test) */
 static bool invert;
 static bool off;
 static int min_contact = 16;  /* byte 9 of a finger: below this, a finger hovering near the pad, not touching */
-static bool circle = true;    /* edge scroll, only for a touch that lands on the rim and goes round it */
+static int circle = 1;        /* edge scroll: 1 a touch landing on the rim and going round it; 2 any touch once it has
+			       * gone "loop" milliradians round the centre; 0 off */
+static int rim_settle = 3;    /* circle 1: readings after landing not judged (a landing slides inward) */
+static int loop = 4712;       /* circle 2: the turn that makes a touch a scroll (4712: three quarters of a circle) */
 static int deadzone = 0;      /* pointer travel, in pad units, that must add up before the pointer moves */
 static int keep_contact = 8;  /* once touching, the touch byte may fall to this before the touch ends */
 static int gate = 2;          /* 2: hover bit clear at "floor", or "soft" held "streak" readings; 1: bit and floor only;
@@ -90,6 +93,8 @@ static enum mode mode;
 static float rim_dx, rim_dy;   /* movement held back while a rim touch is undecided */
 static float rim_tan, rim_rad; /* its travel round the centre and toward or away from it */
 static int rim_angle;         /* its turn, milliradians */
+static int rim_seen;          /* readings judged so far */
+static int loop_angle;        /* circle 2: this touch's turn round the centre, milliradians */
 static float fx, fy;           /* the filtered position */
 static float vx, vy;           /* its filtered speed, units a second */
 static float last_fx, last_fy; /* the filtered position last frame */
@@ -207,6 +212,10 @@ static void rim_decide(float dx, float dy, float x, float y)
 
 	rim_dx += dx;
 	rim_dy += dy;
+	if (++rim_seen <= rim_settle) {
+		tracef("rim settle");
+		return; /* the landing's own slide, mostly inward, is not a judgement */
+	}
 	rim_tan += absf(around);
 	rim_rad += absf(along);
 	rim_angle += (int)(around * 1000 / (r > 1 ? r : 1));
@@ -316,9 +325,9 @@ static void handle(const struct frame *f)
 		acc_angle = 0;
 		moved = 0;
 		pointer_live = false;
-		mode = circle && ex * ex + ey * ey > edge * edge ? RIM_UNDECIDED : POINTING;
+		mode = circle == 1 && ex * ex + ey * ey > edge * edge ? RIM_UNDECIDED : POINTING;
 		rim_dx = rim_dy = rim_tan = rim_rad = 0;
-		rim_angle = 0;
+		rim_angle = rim_seen = loop_angle = 0;
 		tracef("land c%u x%d y%d%s", f->contact, f->x, f->y, mode == RIM_UNDECIDED ? " rim" : "");
 		fx = last_fx = raw_x = good_x = f->x;
 		fy = last_fy = raw_y = good_y = f->y;
@@ -380,6 +389,19 @@ static void handle(const struct frame *f)
 		edge_scroll((int)last_fx, (int)last_fy, (int)fx, (int)fy);
 	} else {
 		pointer(dx, dy, speed);
+		if (circle == 2) {
+			/* Any touch that keeps going round the centre becomes a scroll: pointing almost never loops that far. */
+			float ex = fx - cx, ey = fy - cy;
+			float r = speed2(ex, ey);
+
+			if (r > 100) {
+				loop_angle += (int)((ex * dy - ey * dx) * 1000 / (r * r));
+			}
+			if (abs(loop_angle) >= loop) {
+				mode = CIRCLING;
+				tracef("loop: circle");
+			}
+		}
 	}
 	last_fx = fx;
 	last_fy = fy;
@@ -506,7 +528,8 @@ int touchpad_set(const char *name, int value)
 		{"gmin", &gmin, 5, 1000}, {"gmax", &gmax, 5, 2000}, {"v0", &v0, 0, 10000}, {"v1", &v1, 1, 20000},
 		{"gain", &gain, 10, 1000}, {"accel", &accel, 0, 50}, {"lift", &lift, 0, 1},
 		{"keep", &keep_contact, 0, 255}, {"turn", &turn, 0, 6283}, {"gate", &gate, 0, 2},
-		{"soft", &soft_contact, 0, 255}, {"streak", &streak_need, 1, 20},
+		{"soft", &soft_contact, 0, 255}, {"streak", &streak_need, 1, 20}, {"circle", &circle, 0, 2},
+		{"rimsettle", &rim_settle, 0, 20}, {"loop", &loop, 500, 12566},
 		{"floor", &floor_contact, 0, 255},
 	};
 
@@ -516,10 +539,6 @@ int touchpad_set(const char *name, int value)
 	}
 	if (strcmp(name, "off") == 0) {
 		off = value != 0;
-		return 0;
-	}
-	if (strcmp(name, "circle") == 0) {
-		circle = value != 0;
 		return 0;
 	}
 	if (strcmp(name, "trace") == 0) {
@@ -538,8 +557,8 @@ int touchpad_set(const char *name, int value)
 void touchpad_describe(char *buf, int len)
 {
 	snprintf(buf, len, "filter %d fcmin %d beta %d smooth %d curve %d gmin %d gmax %d v0 %d v1 %d gain %d accel %d "
-		 "lift %d deadzone %d gate %d floor %d soft %d streak %d contact %d keep %d step %d circle %d turn %d angle %d "
-		 "edge %d cx %d cy %d invert %d off %d trace %d", filter, fcmin, beta, smooth, curve, gmin, gmax, v0, v1, gain,
-		 accel, lift, deadzone, gate, floor_contact, soft_contact, streak_need, min_contact, keep_contact, step,
-		 circle, turn, angle, edge, cx, cy, invert, off, trace);
+		 "lift %d deadzone %d gate %d floor %d soft %d streak %d contact %d keep %d step %d circle %d edge %d "
+		 "rimsettle %d turn %d loop %d angle %d cx %d cy %d invert %d off %d trace %d", filter, fcmin, beta, smooth,
+		 curve, gmin, gmax, v0, v1, gain, accel, lift, deadzone, gate, floor_contact, soft_contact, streak_need,
+		 min_contact, keep_contact, step, circle, edge, rim_settle, turn, loop, angle, cx, cy, invert, off, trace);
 }

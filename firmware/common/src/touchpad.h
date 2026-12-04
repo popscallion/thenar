@@ -42,8 +42,9 @@ void touchpad_buttons(uint16_t buttons);
  * clear and the touch byte at "floor" or more, or the touch byte at "soft" or more for "streak" readings in a row, flag
  * or not; 1: flag and floor only; 0: the touch byte at "contact" or more); "keep" (how far the touch byte may then fall
  * before the touch ends; from then on, gate 2 ignores the flag). Scrolling: "step" (finger-scroll units
- * a wheel step), "circle" (1 turns edge scroll on), "angle" (edge-scroll milliradians a step), "edge" (distance from
- * the centre where a touch scrolls round), "cx" and "cy" (the pad's centre), "invert" (1 reverses both scroll
+ * a wheel step), "circle" (edge scroll: 1 a touch landing beyond "edge" from the centre that goes round it, judged
+ * after "rimsettle" readings, from "turn" milliradians; 2 any touch once it has gone "loop" milliradians round the
+ * centre; 0 off), "angle" (edge-scroll milliradians a step), "cx" and "cy" (the pad's centre), "invert" (1 reverses both scroll
  * directions). "off" (1 turns the touchpad off). "trace" (1: a line a reading). Returns 0, or -EINVAL.
  */
 int touchpad_set(const char *name, int value);
