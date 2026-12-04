@@ -342,16 +342,20 @@ int hog_keys(uint8_t modifiers, uint8_t key)
 	return notify_routed(INPUT_REPORT_ATTR, copy, sizeof(copy));
 }
 
+/* The mouse buttons last sent: movement carries them, so a drag (the button held while the pointer moves) stays one. */
+static uint8_t mouse_buttons;
+
 int hog_mouse(uint8_t buttons)
 {
 	uint8_t r[MOUSE_SIZE] = {buttons};
 
+	mouse_buttons = buttons;
 	return notify_routed(MOUSE_REPORT_ATTR, r, sizeof(r));
 }
 
 int hog_mouse_motion(int8_t dx, int8_t dy, int8_t wheel, int8_t pan)
 {
-	uint8_t r[MOUSE_SIZE] = {0, (uint8_t)dx, (uint8_t)dy, (uint8_t)wheel, (uint8_t)pan};
+	uint8_t r[MOUSE_SIZE] = {mouse_buttons, (uint8_t)dx, (uint8_t)dy, (uint8_t)wheel, (uint8_t)pan};
 
 	return notify_routed(MOUSE_REPORT_ATTR, r, sizeof(r));
 }

@@ -43,6 +43,9 @@
 #define HELD_IDLE_MS  750   /* tab switching lets go of Control this long after the last press */
 #define POCKET_MS     (30 * 60 * 1000)
 #define TICK_MS       10
+#define DRAG_CAP_MS   30000 /* a drag lets go of the button */
+
+#define CENTRE 3 /* REMOTE_CENTRE's bit */
 
 #define BUTTONS 13
 
@@ -134,6 +137,9 @@ static uint8_t held;
 static int64_t held_at, held_last;
 static bool pocket;
 static atomic_t reset_pending;
+/* A drag: the centre click held while the finger moves (asked by the touchpad, keymap_drag_request). */
+static atomic_t drag_pending, dragging;
+static int64_t drag_at;
 
 K_MSGQ_DEFINE(keymap_events, sizeof(struct event), 32, 4);
 static void process(struct k_work *work);
@@ -246,10 +252,34 @@ static void fire(const struct action *a, const char *why)
 	}
 }
 
+static void end_drag(const char *why)
+{
+	if (atomic_clear(&dragging)) {
+		out->mouse(0);
+		note("drag: button up (%s)", why);
+	}
+}
+
+/* The centre click becomes a drag: only a press on the base layer that has not yet become its hold (Return). */
+static void start_drag(void)
+{
+	struct bstate *b = &bs[CENTRE];
+
+	if (!b->down || b->layer || b->held_fired || pocket || held || atomic_get(&dragging)) {
+		return;
+	}
+	b->down = false; /* neither its tap (click) nor its hold (Return) */
+	out->mouse(1);
+	drag_at = k_uptime_get();
+	atomic_set(&dragging, 1);
+	note("drag: button down");
+}
+
 /* Let go of everything; buttons still held count again only once released. */
 static void release_all(void)
 {
 	end_switcher();
+	atomic_clear(&dragging);
 	out->keys(0, 0);
 	out->mouse(0);
 	for (int i = 0; i < BUTTONS; i++) {
@@ -346,6 +376,9 @@ static void handle(uint16_t now, int64_t t)
 	bool ignore = false;
 
 	prev = now;
+	if ((changed & REMOTE_CENTRE) && !(now & REMOTE_CENTRE)) {
+		end_drag("released");
+	}
 	if (now & REMOTE_SIRI) {
 		/* Siri down: let go of everything at its press, and ignore the rest while it is held. */
 		if (!(before & REMOTE_SIRI)) {
@@ -426,7 +459,10 @@ static void tick(struct k_work *work)
 	if (held && t - held_at >= SWITCHER_CAP) {
 		end_switcher();
 	}
-	if (active || held) {
+	if (atomic_get(&dragging) && t - drag_at >= DRAG_CAP_MS) {
+		end_drag("30 s");
+	}
+	if (active || held || atomic_get(&dragging)) {
 		k_work_reschedule(&tick_work, K_MSEC(TICK_MS));
 	}
 }
@@ -444,6 +480,9 @@ static void process(struct k_work *work)
 	}
 	while (k_msgq_get(&keymap_events, &e, K_NO_WAIT) == 0) {
 		handle(e.buttons, e.at);
+	}
+	if (atomic_clear(&drag_pending)) {
+		start_drag(); /* after the reports queued before it: a release already in the queue wins */
 	}
 	k_work_reschedule(&tick_work, K_MSEC(TICK_MS));
 }
@@ -474,6 +513,17 @@ void keymap_reset(void)
 {
 	atomic_set(&reset_pending, 1);
 	k_work_submit(&process_work);
+}
+
+void keymap_drag_request(void)
+{
+	atomic_set(&drag_pending, 1);
+	k_work_submit(&process_work);
+}
+
+bool keymap_dragging(void)
+{
+	return atomic_get(&dragging) != 0;
 }
 
 bool keymap_layer_held(void)

@@ -110,6 +110,14 @@ static int acc_angle;          /* edge-scroll turn not yet a step, in milliradia
 static atomic_t buttons;
 static int64_t freeze_until;
 
+/* A drag: the finger travels "drag" pad units (Manhattan) from where it was when the centre click went down, before the
+ * click becomes its hold (Return); the keymap then holds the left button and the pointer moves until the click comes up.
+ * 0 turns drag off. A click pressing through the glass moves the reading 10 to 25 units (MEASURED 2026-12-03, one click).
+ */
+static int drag = 50;
+static bool press_based, drag_asked;
+static int16_t press_x, press_y;
+
 K_MSGQ_DEFINE(touch_frames, sizeof(struct frame), 16, 4);
 static void touch_end(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(end_work, touch_end);
@@ -174,6 +182,21 @@ static float gain_at(float speed)
 	t = CLAMP(t, 0.0f, 1.0f);
 	t = t * t * (3 - 2 * t); /* smoothstep */
 	return (gmin + (gmax - gmin) * t) / 100.0f;
+}
+
+static void watch_drag(const struct frame *f)
+{
+	if (!press_based) {
+		press_x = f->x;
+		press_y = f->y;
+		press_based = true;
+		return;
+	}
+	if (!drag_asked && abs(f->x - press_x) + abs(f->y - press_y) >= drag) {
+		drag_asked = true;
+		tracef("drag: asked");
+		keymap_drag_request();
+	}
 }
 
 static void pointer(float dx, float dy, float speed)
@@ -372,10 +395,23 @@ static void handle(const struct frame *f)
 	if (trace) {
 		tracef("c%u x%d y%d", f->contact, f->x, f->y);
 	}
-	if ((atomic_get(&buttons) & REMOTE_SIRI) || keymap_pocket_locked() || off) {
+	uint16_t held_buttons = atomic_get(&buttons);
+
+	if (!(held_buttons & REMOTE_CENTRE)) {
+		press_based = false;
+		drag_asked = false;
+	}
+	if ((held_buttons & REMOTE_SIRI) || keymap_pocket_locked() || off) {
 		tracef("locked");
-	} else if ((atomic_get(&buttons) & BUTTONS_FREEZE) || f->at < freeze_until || frames <= SETTLE_FRAMES) {
+	} else if (keymap_dragging() && !falling) {
+		pointer_live = true; /* the drag's travel has passed its own threshold */
+		pointer(dx, dy, speed);
+	} else if ((held_buttons & BUTTONS_FREEZE) || f->at < freeze_until || frames <= SETTLE_FRAMES) {
 		/* a click pressing through the glass, or the finger landing: the dead zone applies again after */
+		if (drag && (held_buttons & BUTTONS_FREEZE) == REMOTE_CENTRE && frames > SETTLE_FRAMES &&
+		    !keymap_layer_held()) {
+			watch_drag(f);
+		}
 		tracef(frames <= SETTLE_FRAMES ? "settle" : "button");
 		moved = 0;
 		pointer_live = false;
@@ -529,7 +565,7 @@ int touchpad_set(const char *name, int value)
 		{"gain", &gain, 10, 1000}, {"accel", &accel, 0, 50}, {"lift", &lift, 0, 1},
 		{"keep", &keep_contact, 0, 255}, {"turn", &turn, 0, 6283}, {"gate", &gate, 0, 2},
 		{"soft", &soft_contact, 0, 255}, {"streak", &streak_need, 1, 20}, {"circle", &circle, 0, 2},
-		{"rimsettle", &rim_settle, 0, 20}, {"loop", &loop, 500, 12566},
+		{"rimsettle", &rim_settle, 0, 20}, {"loop", &loop, 500, 12566}, {"drag", &drag, 0, 500},
 		{"floor", &floor_contact, 0, 255},
 	};
 
@@ -558,7 +594,8 @@ void touchpad_describe(char *buf, int len)
 {
 	snprintf(buf, len, "filter %d fcmin %d beta %d smooth %d curve %d gmin %d gmax %d v0 %d v1 %d gain %d accel %d "
 		 "lift %d deadzone %d gate %d floor %d soft %d streak %d contact %d keep %d step %d circle %d edge %d "
-		 "rimsettle %d turn %d loop %d angle %d cx %d cy %d invert %d off %d trace %d", filter, fcmin, beta, smooth,
-		 curve, gmin, gmax, v0, v1, gain, accel, lift, deadzone, gate, floor_contact, soft_contact, streak_need,
-		 min_contact, keep_contact, step, circle, edge, rim_settle, turn, loop, angle, cx, cy, invert, off, trace);
+		 "rimsettle %d turn %d loop %d angle %d cx %d cy %d invert %d drag %d off %d trace %d", filter, fcmin, beta,
+		 smooth, curve, gmin, gmax, v0, v1, gain, accel, lift, deadzone, gate, floor_contact, soft_contact,
+		 streak_need, min_contact, keep_contact, step, circle, edge, rim_settle, turn, loop, angle, cx, cy, invert,
+		 drag, off, trace);
 }

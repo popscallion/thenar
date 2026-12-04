@@ -32,7 +32,9 @@ bool hog_subscribed(void);
  */
 int hog_keys(uint8_t modifiers, uint8_t key);
 int hog_mouse(uint8_t buttons);
-/* Pointer movement and scrolling, no buttons: right, down, wheel up, pan right are positive. */
+/* Pointer movement and scrolling, with the buttons last sent by hog_mouse (a drag): right, down, wheel up, pan right
+ * are positive.
+ */
 int hog_mouse_motion(int8_t dx, int8_t dy, int8_t wheel, int8_t pan);
 
 /* Where keys go: one central by its address, or NULL for every subscribed central. hog_routed() says which. */

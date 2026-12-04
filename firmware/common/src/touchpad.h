@@ -6,7 +6,8 @@
  * (the layer) the same finger scrolls, up and down and sideways; with "circle" on, a touch that lands near the edge
  * scrolls by going round it (clockwise is down). A finger hovering near the pad is not a touch. Two fingers do
  * nothing of their own: only the first finger counts. The pointer freezes while any button is down and briefly after
- * (a click presses through the glass and moves the reading), and every touch is ignored while Siri is down. Frames
+ * (a click presses through the glass and moves the reading), except in a drag (the centre click held while the finger
+ * travels: the left button stays down and the pointer moves), and every touch is ignored while Siri is down. Frames
  * come about every 15 ms while a finger touches, none otherwise.
  */
 
@@ -45,7 +46,8 @@ void touchpad_buttons(uint16_t buttons);
  * "circle" (edge scroll: 1 a touch landing beyond "edge" from the centre that goes round it, judged after "rimsettle"
  * readings, from "turn" milliradians; 2 any touch once it has gone "loop" milliradians round the centre; 0 off),
  * "angle" (edge-scroll milliradians a step), "cx" and "cy" (the pad's centre), "invert" (1 reverses both scroll
- * directions). "off" (1 turns the touchpad off). "trace" (1: a line a reading). Returns 0, or -EINVAL.
+ * directions). Dragging: "drag" (pad units the finger travels with the centre click held, before it becomes its
+ * hold, for the click to become a drag; 0 off). "off" (1 turns the touchpad off). "trace" (1: a line a reading). Returns 0, or -EINVAL.
  */
 int touchpad_set(const char *name, int value);
 
