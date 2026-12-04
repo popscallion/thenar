@@ -339,6 +339,12 @@ static void on_connected(struct bt_conn *conn, uint8_t err)
 	}
 	bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
 	serial_out_line("SAY connected %s (%ld of %d)", addr, atomic_inc(&peripherals) + 1, PERIPHERAL_SLOTS);
+	/* The 1M PHY only, for this link (see prj.conf): the central's requests for 2M are answered with 1M. */
+	int phy_err = bt_conn_le_phy_update(conn, BT_CONN_LE_PHY_PARAM_1M);
+
+	if (phy_err) {
+		event_add("1M PHY not asked (%d)", phy_err);
+	}
 	event_add("central connected %s", addr);
 	/* Advertising stops on a connection: keep advertising while there is room for the other central. */
 	k_work_submit(&advertise_work);
@@ -352,6 +358,15 @@ static void on_param_updated(struct bt_conn *conn, uint16_t interval, uint16_t l
 	event_add("link interval %u x 1.25 ms, latency %u, timeout %u0 ms", interval, latency, timeout);
 	serial_out_line("SAY link interval now %u.%02u ms, latency %u, timeout %u0 ms", interval * 125 / 100,
 			interval * 125 % 100, latency, timeout);
+}
+
+static void on_phy_updated(struct bt_conn *conn, struct bt_conn_le_phy_info *param)
+{
+	if (!is_peripheral_link(conn)) {
+		return;
+	}
+	event_add("link PHY tx %u rx %u", param->tx_phy, param->rx_phy);
+	serial_out_line("SAY link PHY now tx %u rx %u (1 = 1M, 2 = 2M)", param->tx_phy, param->rx_phy);
 }
 
 static void on_disconnected(struct bt_conn *conn, uint8_t reason)
@@ -391,6 +406,7 @@ BT_CONN_CB_DEFINE(conn_callbacks) = {
 	.disconnected = on_disconnected,
 	.security_changed = on_security_changed,
 	.le_param_updated = on_param_updated,
+	.le_phy_updated = on_phy_updated,
 	.recycled = on_recycled,
 };
 
@@ -608,9 +624,10 @@ static void hid_command(char *arg)
 				bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
 				bt_conn_get_info(conn, &info);
 			}
-			serial_out_line("SAY hid slot %d: %s%s, interval %u us, latency %u, timeout %u0 ms", i, addr,
+			serial_out_line("SAY hid slot %d: %s%s, interval %u us, latency %u, timeout %u0 ms, PHY %u", i, addr,
 					conn ? (hog_peer_subscribed(i) ? ", keyboard notifications on" : ", not subscribed") : "",
-					info.le.interval_us, info.le.latency, info.le.timeout);
+					info.le.interval_us, info.le.latency, info.le.timeout,
+					conn && info.le.phy ? info.le.phy->tx_phy : 0);
 		}
 		return;
 	}
