@@ -54,9 +54,9 @@ static int edge = 320;        /* the rim: a touch landing farther out than this 
 static int cx = -354, cy = -412; /* the centre of the circle L traced round the rim (touch test) */
 static bool invert;
 static bool off;
-static int min_contact = 18;  /* byte 9 of a finger: below this, a finger hovering near the pad, not touching */
+static int min_contact = 16;  /* byte 9 of a finger: below this, a finger hovering near the pad, not touching */
 static bool circle = true;    /* edge scroll, only for a touch that lands on the rim and goes round it */
-static int deadzone = 2;      /* pointer travel, in pad units, that must add up before the pointer moves */
+static int deadzone = 0;      /* pointer travel, in pad units, that must add up before the pointer moves */
 static int keep_contact = 10; /* once touching, the touch byte may fall to this before the touch ends */
 static int filter = 0;        /* 0: a fixed share of each reading ("smooth"); 1: adaptive (1 euro) */
 static int smooth = 40;       /* filter 0: percent of each new reading taken */
@@ -86,6 +86,8 @@ static float fx, fy;           /* the filtered position */
 static float vx, vy;           /* its filtered speed, units a second */
 static float last_fx, last_fy; /* the filtered position last frame */
 static float raw_x, raw_y;     /* the last raw reading */
+static float good_x, good_y;   /* the last raw reading before the finger began to lift */
+static bool flushed;           /* this touch's smoothing lag has been sent */
 static float moved;            /* pointer travel since the touch began or the pointer last rested */
 static bool pointer_live;      /* travel has passed the dead zone */
 static float rem_x, rem_y;     /* pointer movement below a pixel */
@@ -96,6 +98,8 @@ static atomic_t buttons;
 static int64_t freeze_until;
 
 K_MSGQ_DEFINE(touch_frames, sizeof(struct frame), 16, 4);
+static void touch_end(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(end_work, touch_end);
 static void process(struct k_work *work);
 static K_WORK_DEFINE(process_work, process);
 
@@ -233,6 +237,7 @@ static void finger_scroll(float dx, float dy)
 		acc_pan += step;
 	}
 	if (wheel || pan) {
+		tracef("scroll %d %d", wheel, pan);
 		out->scroll(clamp8(invert ? -wheel : wheel), clamp8(invert ? -pan : pan));
 	}
 }
@@ -258,8 +263,30 @@ static void edge_scroll(int lx, int ly, int x, int y)
 		acc_angle += angle;
 	}
 	if (wheel) {
+		tracef("circle %d", wheel);
 		out->scroll(clamp8(invert ? -wheel : wheel), 0);
 	}
+}
+
+/* The smoothing trails the finger; when a touch ends, the part of the move it has not yet passed on would be lost (most
+ * of a tiny move: measured, an 8-unit move sent 1 px). Send it, up to the last reading before the finger began to
+ * lift, so the lift's own slide stays out. Pointer touches only, once a touch.
+ */
+static void flush_lag(void)
+{
+	if (flushed || mode != POINTING || frames <= SETTLE_FRAMES || keymap_layer_held()) {
+		flushed = true;
+		return;
+	}
+	flushed = true;
+	float dx = good_x - last_fx, dy = good_y - last_fy;
+
+	if (absf(dx) + absf(dy) >= 0.5f) {
+		tracef("flush %d %d", (int)dx, (int)dy);
+		pointer(dx, dy, 0);
+	}
+	last_fx = fx = good_x;
+	last_fy = fy = good_y;
 }
 
 static void handle(const struct frame *f)
@@ -270,10 +297,14 @@ static void handle(const struct frame *f)
 	if (new_touch) {
 		int ex = f->x - cx, ey = f->y - cy;
 
+		if (touching) {
+			flush_lag(); /* the last touch ended with no lift seen: send what the smoothing still held */
+		}
 		touching = true;
 		frames = 0;
 		falling = false;
-		rem_x = rem_y = acc_wheel = acc_pan = 0;
+		flushed = false;
+		acc_wheel = acc_pan = 0; /* the pointer's sub-pixel remainder carries over: tiny moves add up */
 		acc_angle = 0;
 		moved = 0;
 		pointer_live = false;
@@ -281,8 +312,8 @@ static void handle(const struct frame *f)
 		rim_dx = rim_dy = rim_tan = rim_rad = 0;
 		rim_angle = 0;
 		tracef("land c%u x%d y%d%s", f->contact, f->x, f->y, mode == RIM_UNDECIDED ? " rim" : "");
-		fx = last_fx = raw_x = f->x;
-		fy = last_fy = raw_y = f->y;
+		fx = last_fx = raw_x = good_x = f->x;
+		fy = last_fy = raw_y = good_y = f->y;
 		vx = vy = 0;
 		last_count = f->count;
 		last_contact = f->contact;
@@ -311,7 +342,15 @@ static void handle(const struct frame *f)
 	dy = fy - last_fy;
 	speed = speed2(vx, vy);
 	/* The lift guard: a touch byte falling by 3 or more, and still falling, is the finger leaving. */
+	bool was_falling = falling;
+
 	falling = lift && (f->contact + 2 < last_contact || (falling && f->contact < last_contact));
+	if (!falling) {
+		good_x = f->x;
+		good_y = f->y;
+	} else if (!was_falling) {
+		flush_lag(); /* send the move the finger made before it began to lift, which the smoothing still held */
+	}
 	frames++;
 	if (trace) {
 		tracef("c%u x%d y%d", f->contact, f->x, f->y);
@@ -341,6 +380,19 @@ static void handle(const struct frame *f)
 	last_count = f->count;
 	last_contact = f->contact;
 	last_at = f->at;
+	k_work_reschedule(&end_work, K_MSEC(LIFT_MS + 5));
+}
+
+/* No reading for LIFT_MS: the touch has ended; send what the smoothing still held, at once rather than at the next
+ * touch.
+ */
+static void touch_end(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	if (touching && k_uptime_get() - last_at >= LIFT_MS) {
+		flush_lag();
+		touching = false;
+	}
 }
 
 static void process(struct k_work *work)

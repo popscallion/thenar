@@ -21,6 +21,7 @@
 import AVFoundation
 import CoreAudio
 import Foundation
+import CoreGraphics
 
 let sampleRate = 16_000.0
 
@@ -399,6 +400,40 @@ if let input = options.input {
 }
 let opus = OpusDecoder()
 
+/// While the board's touch trace is on, prints "cursor X Y" each time the Mac's cursor moves (polled every 4 ms).
+final class CursorLog {
+    private let lock = NSLock()
+    private var on = false
+
+    init() {
+        Thread {
+            var last = CGPoint(x: -1, y: -1)
+            while true {
+                self.lock.lock()
+                let active = self.on
+                self.lock.unlock()
+                if active, let p = CGEvent(source: nil)?.location {
+                    if p != last {
+                        print(String(format: "cursor %.0f %.0f", p.x, p.y))
+                        last = p
+                    }
+                    usleep(4_000)
+                } else {
+                    usleep(200_000)
+                }
+            }
+        }.start()
+    }
+
+    func set(_ value: Bool) {
+        lock.lock()
+        if on != value { print("cursor log \(value ? "on" : "off")") }
+        on = value
+        lock.unlock()
+    }
+}
+let cursorLog = CursorLog()
+
 /// Reads an audio file as 16 kHz mono 16-bit samples, whatever its own format.
 func loadSamples(_ path: String) -> [Int16] {
     guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)),
@@ -515,7 +550,11 @@ func handle(_ line: String) {
         // An injected clip has come back: exit once its audio has had time to play (reads may block, so not in the loop).
         if options.inject != nil { DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { exit(0) } }
     case "SAY":
-        print("board: \(fields.dropFirst().joined(separator: " "))")
+        let text = fields.dropFirst().joined(separator: " ")
+        print("board: \(text)")
+        // The board's touch trace on: log where the Mac's cursor goes too, on the same clock, to set beside what the
+        // board sent (tiny moves missed, a lag before the cursor wakes).
+        if text.hasPrefix("touch:") { cursorLog.set(text.hasSuffix("trace 1")) }
     default:
         if options.verbose { print("  (board) \(line)") }
     }
