@@ -72,13 +72,19 @@ func fail(_ message: String) -> Never {
 }
 
 func findPort() -> String {
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: "/dev")) ?? []
-    let ports = names.filter { $0.hasPrefix("cu.usbmodem") }.sorted()
-    guard ports.count == 1 else {
-        fail(ports.isEmpty ? "no /dev/cu.usbmodem* port: is the board plugged in?"
-            : "several ports (\(ports.joined(separator: ", "))): name the board's")
+    // Started at login with the board unplugged: wait for it rather than quit (launchd would only start it again).
+    var said = false
+    while true {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: "/dev")) ?? []
+        let ports = names.filter { $0.hasPrefix("cu.usbmodem") }.sorted()
+        if ports.count > 1 { fail("several ports (\(ports.joined(separator: ", "))): name the board's") }
+        if let port = ports.first { return "/dev/" + port }
+        if !said {
+            print("no /dev/cu.usbmodem* port yet: waiting for the board to be plugged in")
+            said = true
+        }
+        sleep(2)
     }
-    return "/dev/" + ports[0]
 }
 
 /// Opens the serial port raw: no echo, no line editing, no translation.
