@@ -44,6 +44,8 @@ struct keymap_output {
 	void (*status)(void);
 	/* A short note for the log: an action taken, the pocket lock. */
 	void (*note)(const char *text);
+	/* Optional (may be NULL): the pocket lock went on or off, to be kept across a restart (keymap_restore_pocket). */
+	void (*pocket_changed)(bool on);
 };
 
 void keymap_init(const struct keymap_output *out);
@@ -60,11 +62,14 @@ void keymap_reset(void);
 bool keymap_layer_held(void);
 
 /* The pocket lock (layer + Power hold): every button but that chord and the status line (layer + TV hold) is
- * ignored, Siri included, until the same chord, keymap_wake() or 30 minutes.
+ * ignored, Siri included, until the same chord or 30 minutes. A computer waking does not end it: a closed Mac wakes in
+ * the dark many times an hour.
  */
 bool keymap_pocket_locked(void);
 
-/* The computer woke (its USB bus came back): the pocket lock ends. */
-void keymap_wake(void);
+/* Put back the pocket lock saved before a restart (the receiver unplugged while locked stays locked, so the chord
+ * always does the opposite of what it last did). The 30 minutes start again: the receiver has no clock while off.
+ */
+void keymap_restore_pocket(bool on);
 
 #endif

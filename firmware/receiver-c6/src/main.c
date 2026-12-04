@@ -110,6 +110,14 @@ static int key_setting_set(const char *name, size_t len, settings_read_cb read_c
 {
 	uint8_t value;
 
+	if (strcmp(name, "pocket") == 0) {
+		uint8_t on;
+
+		if (len == sizeof(on) && read_cb(cb_arg, &on, sizeof(on)) == sizeof(on)) {
+			keymap_restore_pocket(on != 0);
+		}
+		return 0;
+	}
 	if (strcmp(name, "host") == 0) {
 		bt_addr_le_t host;
 
@@ -210,6 +218,13 @@ static void map_note(const char *text)
 	event_add("map: %s", text);
 }
 
+static void map_pocket_changed(bool on)
+{
+	uint8_t value = on;
+
+	settings_save_one("syndactyl/pocket", &value, sizeof(value));
+}
+
 static int pad_move(int8_t dx, int8_t dy)
 {
 	return hog_mouse_motion(dx, dy, 0, 0);
@@ -231,6 +246,7 @@ static const struct keymap_output map_output = {
 	.dictation_down = map_dictation_down,
 	.status = say_status,
 	.note = map_note,
+	.pocket_changed = map_pocket_changed,
 };
 
 static bool remote_dictation_allowed(void)
@@ -816,14 +832,12 @@ static void usb_watch_step(struct k_work *work)
 	uint32_t frame = sys_read32(USB_SERIAL_JTAG_FRAM_NUM_REG) & USB_SERIAL_JTAG_SOF_FRAME_INDEX;
 
 	if (frame == usb_last_frame) {
-		if (!usb_quiet && ++usb_still >= USB_QUIET_POLLS) {
+		if (!usb_quiet && usb_seen_active && ++usb_still >= USB_QUIET_POLLS) {
 			usb_quiet = true;
 			usb_quiet_times++;
 			event_add("USB bus quiet (frame %u)", frame);
-			if (usb_seen_active) {
-				siri_remote_set_paused(true);
-				keymap_reset();
-			}
+			siri_remote_set_paused(true);
+			keymap_reset();
 		}
 	} else {
 		usb_still = 0;
@@ -834,7 +848,6 @@ static void usb_watch_step(struct k_work *work)
 			usb_quiet = false;
 			event_add("USB bus active again");
 			siri_remote_set_paused(false);
-			keymap_wake();
 			serial_out_line("SAY USB bus active again (it was quiet %u time(s) since start)", usb_quiet_times);
 		}
 		usb_last_frame = frame;

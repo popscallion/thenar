@@ -127,7 +127,7 @@ static int64_t play_at;
 static bool switcher;
 static int64_t switcher_at;
 static bool pocket;
-static atomic_t reset_pending, wake_pending;
+static atomic_t reset_pending;
 
 K_MSGQ_DEFINE(keymap_events, sizeof(struct event), 32, 4);
 static void process(struct k_work *work);
@@ -194,6 +194,9 @@ static void set_pocket(bool on)
 		k_work_cancel_delayable(&pocket_work);
 	}
 	note("pocket lock %s", on ? "on" : "off");
+	if (out && out->pocket_changed) {
+		out->pocket_changed(on);
+	}
 }
 
 static void fire(const struct action *a, const char *why)
@@ -403,9 +406,6 @@ static void process(struct k_work *work)
 	if (atomic_clear(&reset_pending)) {
 		release_all();
 	}
-	if (atomic_clear(&wake_pending)) {
-		set_pocket(false);
-	}
 	while (k_msgq_get(&keymap_events, &e, K_NO_WAIT) == 0) {
 		handle(e.buttons, e.at);
 	}
@@ -450,8 +450,10 @@ bool keymap_pocket_locked(void)
 	return pocket;
 }
 
-void keymap_wake(void)
+void keymap_restore_pocket(bool on)
 {
-	atomic_set(&wake_pending, 1);
-	k_work_submit(&process_work);
+	pocket = on;
+	if (on) {
+		k_work_reschedule(&pocket_work, K_MSEC(POCKET_MS));
+	}
 }
