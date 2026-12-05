@@ -17,8 +17,8 @@
 //                                                sent them, pressing its key; the audio comes back and plays as usual,
 //                                                and the tool exits once that clip has played)
 //
-// PORT defaults to the board found by its USB identity (Espressif's USB serial unit), whatever port it is plugged into,
-// or else the one /dev/cu.usbmodem* there is. Name PORT only to choose between two boards: a named port is waited for
+// PORT defaults to the board found by its USB identity (Espressif's USB serial unit), whatever port it is plugged into;
+// another kind of serial port is never taken. Name PORT only to choose between two boards: a named port is waited for
 // by that name, and the name changes with the USB port the board is plugged into.
 
 import AVFoundation
@@ -62,7 +62,7 @@ func parseOptions() -> Options {
             for (_, name) in audioDevices() { print(name) }
             exit(0)
         case "--ports":
-            // How the board is found: by its USB identity, else the only /dev/cu.usbmodem*.
+            // How the board is found: by its USB identity.
             print("Espressif boards: \((serialPorts(vendor: USBVendor.espressif)).joined(separator: ", "))")
             print("chosen: \(currentPort(named: nil) ?? "none")")
             exit(0)
@@ -110,15 +110,14 @@ func serialPorts(vendor: Int) -> [String] {
 enum USBVendor { static let espressif = 0x303A }
 
 /// The board's port now, or nil: the named one if it exists; else the Espressif board on any USB port (the first, if
-/// there are several); else the only /dev/cu.usbmodem* there is.
+/// there are several). Never another kind of serial port: with the C6 unplugged, the only one there may be another
+/// board (2026-12-05: the helper opened the XIAO nRF52840 Sense's port, and would have kept it when the C6 came back
+/// on another).
 func currentPort(named: String?) -> String? {
     if let named { return FileManager.default.fileExists(atPath: named) ? named : nil }
     let boards = serialPorts(vendor: USBVendor.espressif)
     if boards.count > 1 { print("several Espressif boards (\(boards.joined(separator: ", "))): using the first") }
-    if let board = boards.first { return board }
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: "/dev")) ?? []
-    let ports = names.filter { $0.hasPrefix("cu.usbmodem") }.sorted()
-    return ports.count == 1 ? "/dev/" + ports[0] : nil
+    return boards.first
 }
 
 /// Waits for the board's port; says once what it is waiting for, and which serial ports there are meanwhile. (Started
