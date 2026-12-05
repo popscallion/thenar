@@ -173,8 +173,15 @@ static void enqueue(uint8_t kind, uint16_t seq, const uint8_t *data, size_t len)
 	}
 }
 
+/* Audio still to go out, which the clip key waits for before it comes up. Only while the computer has the microphone
+ * open: otherwise nothing takes the audio, and waiting held the key down for the clip key's 3 s limit after every
+ * release (MEASURED 2026-12-05, when Raycast had lost its choice of this microphone and kept listening elsewhere).
+ */
 size_t remote_pending(void)
 {
+	if (!audio_out_mic_open()) {
+		return 0;
+	}
 	return audio_out_buffered() + k_msgq_num_used_get(&frames) * SIRI_REMOTE_FRAME_SAMPLES;
 }
 
