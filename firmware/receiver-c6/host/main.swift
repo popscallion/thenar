@@ -593,10 +593,10 @@ enum Sense {
     }
 }
 
-/// A sound before the remote's 60 s limit, so a long dictation needs no eye on the screen: macOS's Tink 50 s into a
-/// press, its Hero at 55 s (L's choice, 2026-12-05, after hearing six candidates), from the current output device
-/// (AirPods when they are it). The board keeps the dictation going if Siri is pressed again within 2 s of letting go after
-/// a long press (siri_remote.c, "stitch"), so: hear Hero, let go, press again, carry on. Cancelled by the press's release.
+/// A sound before the remote's 60 s limit, so a long dictation needs no eye on the screen: macOS's Tink once 50 s into a
+/// press, three times fast at 55 s (L's choice, 2026-12-05), from the current output device (AirPods when they are it).
+/// The board keeps the dictation going if Siri is pressed again within 2 s of letting go after a long press
+/// (siri_remote.c, "stitch"), so: hear the three, let go, press again, carry on. Cancelled by the press's release.
 ///
 /// On time: macOS lets a background program's timers run late by up to about a tenth of their length to save power, and
 /// asyncAfter's 50 s cue fired at 53.3 s (MEASURED 2026-12-05). So a timer with 10 ms of leeway, and the helper
@@ -608,16 +608,15 @@ enum CapCue {
     static var timers = [DispatchSourceTimer]()
     static let activity = ProcessInfo.processInfo.beginActivity(
         options: [.userInitiated, .latencyCritical], reason: "timing the cue before the remote's 60 s limit")
-    static let headsUp = URL(fileURLWithPath: "/System/Library/Sounds/Tink.aiff")
-    static let letGo = URL(fileURLWithPath: "/System/Library/Sounds/Hero.aiff")
+    static let tink = URL(fileURLWithPath: "/System/Library/Sounds/Tink.aiff")
 
     static func pressed() {
         lock.lock()
         generation += 1
         let g = generation
         lock.unlock()
-        cue(after: 50, sound: headsUp, g)
-        cue(after: 55, sound: letGo, g)
+        cue(after: 50, times: 1, g)
+        cue(after: 55, times: 3, g)
     }
 
     static func released() {
@@ -626,7 +625,7 @@ enum CapCue {
         lock.unlock()
     }
 
-    static func cue(after seconds: Double, sound: URL, _ g: Int) {
+    static func cue(after seconds: Double, times: Int, _ g: Int) {
         _ = activity
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInteractive))
         timer.schedule(deadline: .now() + seconds, leeway: .milliseconds(10))
@@ -636,8 +635,11 @@ enum CapCue {
             let live = generation == g
             lock.unlock()
             guard live else { return }
-            LineFile.sense.add("(helper) cue: \(sound.deletingPathExtension().lastPathComponent) at \(Int(seconds)) s")
-            play(sound)
+            LineFile.sense.add("(helper) cue: Tink x\(times) at \(Int(seconds)) s")
+            for i in 0..<times {
+                if i > 0 { usleep(150_000) } /* fast: each starts before the last has faded */
+                play(tink)
+            }
         }
         lock.lock()
         timers.append(timer)
