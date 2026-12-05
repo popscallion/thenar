@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <zephyr/bluetooth/conn.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/settings/settings.h>
@@ -31,8 +32,14 @@ LOG_MODULE_REGISTER(remote, LOG_LEVEL_INF);
 #define PAIR_WINDOW_S   120
 #define OPUS_MAX_PACKET 96
 #define DECODER_BYTES   (24 * 1024) /* room for one mono decoder; checked at start */
-#define DECODE_STACK    8192
-#define DECODE_PRIO     5 /* below the Bluetooth receive thread, above the shell */
+/* libopus built with VAR_ARRAYS keeps its working arrays on this stack, sized for CELT's internal 48 kHz frame: 8 KB
+ * overflowed on the first clip (2026-12-05). Measured with "opus" (stack unused) and sized from that.
+ */
+#define DECODE_STACK    (32 * 1024)
+/* A higher number is a lower priority: below the Bluetooth receive thread (8), the console and the log (9), so a slow
+ * decode cannot starve the radio or hide itself from the console.
+ */
+#define DECODE_PRIO     10
 #define TYPE_OPEN_MS    600 /* after Cmd+Space, before typing the status line */
 #define TYPE_KEY_MS     30
 
@@ -499,3 +506,26 @@ static int cmd_opus(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 SHELL_CMD_REGISTER(opus, NULL, "Opus decoding: frames, time per frame, stack", cmd_opus);
+
+static void print_conn(struct bt_conn *conn, void *data)
+{
+	const struct shell *sh = data;
+	struct bt_conn_info info;
+	char addr[BT_ADDR_LE_STR_LEN];
+
+	if (bt_conn_get_info(conn, &info) != 0) {
+		return;
+	}
+	bt_addr_le_to_str(info.le.dst, addr, sizeof(addr));
+	shell_print(sh, "%s %s: interval %u us, latency %u, timeout %u ms", info.role == BT_CONN_ROLE_CENTRAL ?
+		    "central to" : "peripheral of", addr, info.le.interval_us, info.le.latency, info.le.timeout * 10);
+}
+
+static int cmd_conns(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+	bt_conn_foreach(BT_CONN_TYPE_LE, print_conn, (void *)sh);
+	return 0;
+}
+SHELL_CMD_REGISTER(conns, NULL, "Bluetooth connections: role, interval, latency", cmd_conns);
