@@ -32,10 +32,10 @@ LOG_MODULE_REGISTER(remote, LOG_LEVEL_INF);
 #define PAIR_WINDOW_S   120
 #define OPUS_MAX_PACKET 96
 #define DECODER_BYTES   (24 * 1024) /* room for one mono decoder; checked at start */
-/* libopus built with VAR_ARRAYS keeps its working arrays on this stack, sized for CELT's internal 48 kHz frame: 8 KB
- * overflowed on the first clip (2026-12-05). Measured with "opus" (stack unused) and sized from that.
+/* libopus built with VAR_ARRAYS keeps its working arrays on this stack: it peaked at 9.8 KB over 1,827 frames of the
+ * remote's audio (MEASURED 2026-12-05 with "opus"), so 8 KB would overflow; 16 KB leaves room.
  */
-#define DECODE_STACK    (32 * 1024)
+#define DECODE_STACK    (16 * 1024)
 /* A higher number is a lower priority: below the Bluetooth receive thread (8), the console and the log (9), so a slow
  * decode cannot starve the radio or hide itself from the console.
  */

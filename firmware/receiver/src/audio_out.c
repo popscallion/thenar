@@ -15,6 +15,7 @@
 #include <zephyr/drivers/usb/usb_buf.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/shell/shell.h>
 #include <zephyr/spinlock.h>
 #include <zephyr/usb/class/usbd_uac2.h>
 
@@ -42,6 +43,40 @@ static struct k_spinlock lock;
 static volatile bool mic_open;
 static struct audio_out_stats stats;
 
+/* One record a press (a clip): how long the computer took to open the microphone after it began (the wait the buffer
+ * covers), how long it was, how full the buffer got, and what did not fit. The last few, for "presses".
+ */
+#define PRESS_RECORDS 8
+struct press {
+	uint32_t number;
+	int64_t start;
+	int32_t open_ms; /* -1: not opened yet; 0: already open at the start */
+	uint32_t samples;
+	uint32_t peak;
+	uint32_t dropped;
+	bool active;
+	bool logged;
+};
+static struct press presses[PRESS_RECORDS];
+static uint32_t press_count;
+
+static struct press *current_press(void)
+{
+	return press_count ? &presses[(press_count - 1) % PRESS_RECORDS] : NULL;
+}
+
+static void log_press(struct press *p)
+{
+	p->logged = true;
+	if (p->open_ms < 0) {
+		LOG_WRN("press %u: %u ms, the microphone was never opened, peak %u ms buffered, %u ms dropped", p->number,
+			p->samples / 16, p->peak / 16, p->dropped / 16);
+	} else {
+		LOG_INF("press %u: %u ms, microphone opened after %d ms, peak %u ms buffered, %u ms dropped", p->number,
+			p->samples / 16, p->open_ms, p->peak / 16, p->dropped / 16);
+	}
+}
+
 size_t audio_out_push(const int16_t *samples, size_t n)
 {
 	k_spinlock_key_t key = k_spin_lock(&lock);
@@ -54,6 +89,13 @@ size_t audio_out_push(const int16_t *samples, size_t n)
 	count += take;
 	stats.samples_in += take;
 	stats.overflow_samples += n - take;
+	struct press *p = current_press();
+
+	if (p && p->active) {
+		p->samples += n;
+		p->dropped += n - take;
+		p->peak = MAX(p->peak, count);
+	}
 	k_spin_unlock(&lock, key);
 	return take;
 }
@@ -61,7 +103,15 @@ size_t audio_out_push(const int16_t *samples, size_t n)
 void audio_out_clip_start(void)
 {
 	k_spinlock_key_t key = k_spin_lock(&lock);
+	struct press *p = current_press();
 
+	if (p && !p->logged) {
+		log_press(p); /* the last press, never opened before this one began */
+	}
+	press_count++;
+	p = current_press();
+	*p = (struct press){.number = press_count, .start = k_uptime_get(), .open_ms = mic_open ? 0 : -1,
+			    .peak = count, .active = true};
 	gathering = true;
 	k_spin_unlock(&lock, key);
 }
@@ -69,8 +119,15 @@ void audio_out_clip_start(void)
 void audio_out_clip_end(void)
 {
 	k_spinlock_key_t key = k_spin_lock(&lock);
+	struct press *p = current_press();
 
 	gathering = false;
+	if (p) {
+		p->active = false;
+		if (p->open_ms >= 0) {
+			log_press(p); /* else when the microphone opens, or at the next press */
+		}
+	}
 	k_spin_unlock(&lock, key);
 }
 
@@ -110,7 +167,17 @@ static void terminal_update(const struct device *dev, uint8_t terminal, bool ena
 	ARG_UNUSED(user_data);
 
 	if (terminal == MIC_TERMINAL_ID) {
+		k_spinlock_key_t key = k_spin_lock(&lock);
+		struct press *p = current_press();
+
 		mic_open = enabled;
+		if (enabled && p && p->open_ms < 0) {
+			p->open_ms = (int32_t)(k_uptime_get() - p->start);
+			if (!p->active) {
+				log_press(p);
+			}
+		}
+		k_spin_unlock(&lock, key);
 		LOG_INF("microphone %s by the host", enabled ? "opened" : "closed");
 	}
 }
@@ -173,6 +240,24 @@ static const struct uac2_ops ops = {
 	.terminal_update_cb = terminal_update,
 	.buf_release_cb = buffer_release,
 };
+
+static int cmd_presses(const struct shell *sh, size_t argc, char **argv)
+{
+	uint32_t first = press_count > PRESS_RECORDS ? press_count - PRESS_RECORDS + 1 : 1;
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+	for (uint32_t n = first; n <= press_count; n++) {
+		const struct press *p = &presses[(n - 1) % PRESS_RECORDS];
+
+		shell_print(sh, "press %u: %u ms, microphone %s%d%s, peak %u ms buffered, %u ms dropped%s", p->number,
+			    p->samples / 16, p->open_ms < 0 ? "not opened" : "opened after ",
+			    p->open_ms < 0 ? 0 : p->open_ms, p->open_ms < 0 ? "" : " ms", p->peak / 16, p->dropped / 16,
+			    p->active ? " (still going)" : "");
+	}
+	return 0;
+}
+SHELL_CMD_REGISTER(presses, NULL, "The last presses: microphone open delay, buffer peak, dropped audio", cmd_presses);
 
 int audio_out_init(void)
 {
