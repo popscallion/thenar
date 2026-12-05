@@ -527,6 +527,11 @@ enum Sense {
             return
         }
         LineFile.sense.add(line)
+        if line.contains("remote: Siri down: clip") {
+            CapCue.pressed()
+        } else if line.contains("remote: Siri up: clip") {
+            CapCue.released()
+        }
         if let r = line.range(of: "remote: USE ") {
             usageLog.add(String(line[r.upperBound...]))
         } else if let r = line.range(of: #"audio_out: press \d+: (\d+) ms"#, options: .regularExpression),
@@ -585,6 +590,54 @@ enum Sense {
                 break
             }
         }
+    }
+}
+
+/// A sound before the remote's 60 s limit, so a long dictation needs no eye on the screen: one tick 50 s into a press,
+/// two at 55 s, from the current output device (AirPods when they are it). The board keeps the dictation going if
+/// Siri is pressed again within 2 s of letting go after a long press (siri_remote.c, "stitch"), so: hear the two ticks,
+/// let go, press again, carry on. Cancelled by the press's release.
+enum CapCue {
+    static let lock = NSLock()
+    static var generation = 0
+    static var players = [AVAudioPlayer]()
+    static let tick = URL(fileURLWithPath: "/System/Library/Sounds/Tink.aiff")
+
+    static func pressed() {
+        lock.lock()
+        generation += 1
+        let g = generation
+        lock.unlock()
+        cue(after: 50, ticks: 1, g)
+        cue(after: 55, ticks: 2, g)
+    }
+
+    static func released() {
+        lock.lock()
+        generation += 1
+        lock.unlock()
+    }
+
+    static func cue(after seconds: Double, ticks: Int, _ g: Int) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
+            lock.lock()
+            let live = generation == g
+            lock.unlock()
+            guard live else { return }
+            LineFile.sense.add("(helper) cue: \(ticks == 1 ? "one tick" : "two ticks") at \(Int(seconds)) s")
+            for i in 0..<ticks {
+                DispatchQueue.global().asyncAfter(deadline: .now() + Double(i) * 0.2) { play() }
+            }
+        }
+    }
+
+    static func play() {
+        guard let p = try? AVAudioPlayer(contentsOf: tick) else { return }
+        lock.lock()
+        players.append(p)
+        if players.count > 8 { players.removeFirst() }
+        lock.unlock()
+        p.play()
     }
 }
 

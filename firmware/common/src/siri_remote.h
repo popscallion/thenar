@@ -88,6 +88,11 @@ void siri_remote_set_paused(bool paused);
  */
 void siri_remote_set_capfix(int mode);
 
+/* One dictation across presses, past the remote's 60 s limit: after a press of min_ms or more (50 s by default), a
+ * press within window_ms (2 s by default; 0 turns it off) carries on the same dictation.
+ */
+void siri_remote_set_stitch(uint32_t window_ms, uint32_t min_ms);
+
 /* Forget the paired remote: disconnect, delete its bond and stop reconnecting. */
 void siri_remote_forget(void);
 

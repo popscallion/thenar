@@ -32,6 +32,14 @@ int clip_key_press(void);
 /* The clip has ended: release the key once its audio has gone out, then the tail. */
 void clip_key_release(void);
 
+/* The same, but keep the key down at least hold_ms after the audio has gone out: a press within that time continues the
+ * same dictation (the key never comes up). Used past the Siri Remote's 60 s limit, so one dictation spans presses.
+ */
+void clip_key_release_after(uint32_t hold_ms);
+
+/* Whether the last clip_key_press() came while the previous clip's key was still down (it continued that dictation). */
+bool clip_key_continued(void);
+
 /* How long the key stays down after a clip's audio has gone out, in ms (default 200). */
 void clip_key_set_tail_ms(uint32_t ms);
 uint32_t clip_key_tail_ms(void);

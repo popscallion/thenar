@@ -204,8 +204,17 @@ static void forget_addr(void)
 /* --- Clips. ------------------------------------------------------------------------------------------------------ */
 
 /* Call with the lock held. */
+/* Past the remote's 60 s limit (it stops its audio after 3,000 frames, whatever the host does: MEASURED 2026-12-05,
+ * three restart methods), one dictation spans presses: after a press of stitch_min_ms or more, the key stays down
+ * stitch_window_ms longer, and a press in that time carries on the same dictation.
+ */
+static uint32_t stitch_min_ms = 50000;
+static uint32_t stitch_window_ms = 2000;
+
 static void end_clip(void)
 {
+	bool long_press;
+
 	if (!clip_open) {
 		return;
 	}
@@ -213,7 +222,11 @@ static void end_clip(void)
 	siri_down = false;
 	k_work_cancel_delayable(&tail_work);
 	sink->clip_end(clip_id);
-	clip_key_release();
+	long_press = released_at - pressed_at >= (int64_t)stitch_min_ms;
+	clip_key_release_after(long_press ? stitch_window_ms : 0);
+	if (long_press && stitch_window_ms) {
+		note("a long press: press again within %u ms to carry on the same dictation", stitch_window_ms);
+	}
 }
 
 static void tail_step(struct k_work *work)
@@ -326,6 +339,8 @@ static void on_buttons(uint16_t buttons)
 		sink->clip_start(clip_id);
 		if (clip_key_press() != 0) {
 			note("Siri button down, but the key was not sent: is a computer connected?");
+		} else if (clip_key_continued()) {
+			note("carrying on the last dictation: clip %u", clip_id);
 		}
 	} else if (!down && siri_down) {
 		siri_down = false;
@@ -1000,6 +1015,13 @@ void siri_remote_set_paused(bool on)
 	}
 	k_mutex_unlock(&lock);
 	note(on ? "paused: the computer is not listening" : "resumed");
+}
+
+void siri_remote_set_stitch(uint32_t window_ms, uint32_t min_ms)
+{
+	stitch_window_ms = MIN(window_ms, 10000);
+	stitch_min_ms = min_ms;
+	note("stitch: press again within %u ms after a press of %u ms or more", stitch_window_ms, stitch_min_ms);
 }
 
 void siri_remote_set_capfix(int mode)

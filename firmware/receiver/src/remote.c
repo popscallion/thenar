@@ -512,6 +512,25 @@ static int cmd_remote(const struct shell *sh, size_t argc, char **argv)
 }
 SHELL_CMD_ARG_REGISTER(remote, NULL, "The Siri Remote: remote [pair [s] | forget | capfix 0-3]", cmd_remote, 1, 2);
 
+static int cmd_stitch(const struct shell *sh, size_t argc, char **argv)
+{
+	static uint32_t window_ms = 2000, min_ms = 50000;
+
+	if (argc >= 2) {
+		window_ms = strtoul(argv[1], NULL, 10);
+	}
+	if (argc >= 3) {
+		min_ms = strtoul(argv[2], NULL, 10);
+	}
+	if (argc >= 2) {
+		siri_remote_set_stitch(window_ms, min_ms);
+	}
+	shell_print(sh, "stitch: after a press of %u ms or more, a press within %u ms carries on the same dictation",
+		    min_ms, window_ms);
+	return 0;
+}
+SHELL_CMD_ARG_REGISTER(stitch, NULL, "One dictation past the 60 s limit: stitch [window_ms [min_ms]]", cmd_stitch, 1, 2);
+
 static int cmd_touch(const struct shell *sh, size_t argc, char **argv)
 {
 	char tuning[320];
