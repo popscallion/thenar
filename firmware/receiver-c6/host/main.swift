@@ -597,10 +597,17 @@ enum Sense {
 /// two at 55 s, from the current output device (AirPods when they are it). The board keeps the dictation going if
 /// Siri is pressed again within 2 s of letting go after a long press (siri_remote.c, "stitch"), so: hear the two ticks,
 /// let go, press again, carry on. Cancelled by the press's release.
+///
+/// On time: macOS lets a background program's timers run late by up to about a tenth of their length to save power, and
+/// asyncAfter's 50 s cue fired at 53.3 s (MEASURED 2026-12-05). So a timer with 10 ms of leeway, and the helper
+/// declares its timing latency-critical (activity, below).
 enum CapCue {
     static let lock = NSLock()
     static var generation = 0
     static var players = [AVAudioPlayer]()
+    static var timers = [DispatchSourceTimer]()
+    static let activity = ProcessInfo.processInfo.beginActivity(
+        options: [.userInitiated, .latencyCritical], reason: "timing the cue before the remote's 60 s limit")
     static let tick = URL(fileURLWithPath: "/System/Library/Sounds/Tink.aiff")
 
     static func pressed() {
@@ -619,16 +626,26 @@ enum CapCue {
     }
 
     static func cue(after seconds: Double, ticks: Int, _ g: Int) {
-        DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
+        _ = activity
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInteractive))
+        timer.schedule(deadline: .now() + seconds, leeway: .milliseconds(10))
+        timer.setEventHandler {
+            timer.cancel()
             lock.lock()
             let live = generation == g
             lock.unlock()
             guard live else { return }
             LineFile.sense.add("(helper) cue: \(ticks == 1 ? "one tick" : "two ticks") at \(Int(seconds)) s")
             for i in 0..<ticks {
-                DispatchQueue.global().asyncAfter(deadline: .now() + Double(i) * 0.2) { play() }
+                if i > 0 { usleep(200_000) }
+                play()
             }
         }
+        lock.lock()
+        timers.append(timer)
+        if timers.count > 8 { timers.removeFirst() }
+        lock.unlock()
+        timer.resume()
     }
 
     static func play() {
