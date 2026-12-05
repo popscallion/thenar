@@ -435,6 +435,161 @@ func print(_ text: String) {
     Swift.print("\(clock.string(from: Date())) \(text)")
 }
 let options = parseOptions()
+/// The XIAO nRF52840 Sense receiver needs no audio bridge (it is a USB microphone itself), but what it prints is kept:
+/// every serial port whose USB device is "syndactyl receiver" is read (its console and its data port), and each line
+/// goes by its content. Console lines go to ~/Library/Logs/syndactyl/sense.log; its usage lines ("remote: USE ...",
+/// "audio_out: press N: X ms") to the usage log; and the microphone benchmark's lines on the data port ("SYN START",
+/// "SYN OPUS" for the remote's audio, "SYN PCM" for the board's own microphone, "SYN STOP") become two WAV files a
+/// press in ~/Library/Logs/syndactyl/bench/, NAME-remote.wav and NAME-board.wav. Commands still reach the board by
+/// writing to its console port; the replies land in sense.log.
+enum Sense {
+    static let product = "syndactyl receiver"
+    static var reading = Set<String>()
+    static let lock = NSLock()
+
+    /// The callout paths of the serial ports whose USB device has this product name.
+    static func ports() -> [String] {
+        var found = [String]()
+        var iterator: io_iterator_t = 0
+        guard let matching = IOServiceMatching(kIOSerialBSDServiceValue),
+              IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS
+        else { return [] }
+        defer { IOObjectRelease(iterator) }
+        while true {
+            let service = IOIteratorNext(iterator)
+            if service == 0 { break }
+            defer { IOObjectRelease(service) }
+            guard let path = IORegistryEntryCreateCFProperty(
+                service, kIOCalloutDeviceKey as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String
+            else { continue }
+            let name = IORegistryEntrySearchCFProperty(
+                service, kIOServicePlane, "USB Product Name" as CFString, kCFAllocatorDefault,
+                IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)) as? String
+            if name == product { found.append(path) }
+        }
+        return found.sorted()
+    }
+
+    static func start() {
+        Thread {
+            while true {
+                for path in ports() {
+                    lock.lock()
+                    let fresh = reading.insert(path).inserted
+                    lock.unlock()
+                    if fresh { Thread { read(path) }.start() }
+                }
+                sleep(2)
+            }
+        }.start()
+    }
+
+    static func read(_ path: String) {
+        defer {
+            lock.lock()
+            reading.remove(path)
+            lock.unlock()
+        }
+        let fd = tryOpenPort(path)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        LineFile.sense.add("(helper) reading \(path)")
+        let bench = Bench()
+        var pending = [UInt8]()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = Darwin.read(fd, &chunk, chunk.count)
+            if n < 0 {
+                if errno == EINTR || errno == EAGAIN { continue }
+                LineFile.sense.add("(helper) \(path) gone (\(String(cString: strerror(errno))))")
+                return
+            }
+            if n == 0 {
+                usleep(10_000)
+                continue
+            }
+            pending.append(contentsOf: chunk[0..<n])
+            while let newline = pending.firstIndex(of: 0x0A) {
+                let bytes = pending[..<newline].filter { $0 != 0x0D }
+                pending.removeSubrange(...newline)
+                handle(String(decoding: bytes, as: UTF8.self), bench)
+            }
+            if pending.count > 65_536 { pending.removeAll() }
+        }
+    }
+
+    static func handle(_ raw: String, _ bench: Bench) {
+        var line = raw.replacingOccurrences(of: "\u{1B}\\[[0-9;]*[A-Za-z]", with: "", options: .regularExpression)
+        line = line.replacingOccurrences(of: "uart:~$ ", with: "").trimmingCharacters(in: .whitespaces)
+        if line.isEmpty || line == "uart:~$" { return }
+        if line.hasPrefix("SYN ") {
+            bench.handle(line)
+            return
+        }
+        LineFile.sense.add(line)
+        if let r = line.range(of: "remote: USE ") {
+            usageLog.add(String(line[r.upperBound...]))
+        } else if let r = line.range(of: #"audio_out: press \d+: (\d+) ms"#, options: .regularExpression),
+                  let ms = Double(line[r].split(separator: " ")[3]) {
+            usageLog.add(String(format: "dictation %.2f s", ms / 1000))
+        }
+    }
+
+    /// One benchmark press: the remote's audio (Opus, decoded here) and the board's microphone (16-bit samples), sent
+    /// side by side by the board during the press.
+    final class Bench {
+        var clip: String?
+        var remote = [Int16]()
+        var board = [Int16]()
+        var decoder: OpusDecoder?
+        var nextSeq: Int?
+        var gaps = 0
+
+        func handle(_ line: String) {
+            let f = line.dropFirst(4).split(separator: " ", maxSplits: 3).map(String.init)
+            switch f.first {
+            case "START":
+                clip = f.count > 1 ? f[1] : "?"
+                remote = []
+                board = []
+                decoder = OpusDecoder()
+                nextSeq = nil
+                gaps = 0
+            case "OPUS":
+                guard f.count == 4, f[1] == clip, let packet = Data(base64Encoded: f[3]) else { return }
+                remote += decoder?.decode(packet) ?? []
+            case "PCM":
+                guard f.count == 4, f[1] == clip, let seq = Int(f[2]), let bytes = Data(base64Encoded: f[3]) else {
+                    return
+                }
+                if let next = nextSeq, seq != next { gaps += 1 }
+                nextSeq = seq + 1
+                board += bytes.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+            case "STOP":
+                guard let clip = clip else { return }
+                let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/syndactyl/bench")
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let stamp = DateFormatter()
+                stamp.dateFormat = "yyyyMMdd-HHmmss"
+                let name = "\(stamp.string(from: Date()))-press\(clip)"
+                let r = WAVSink(path: dir.appendingPathComponent(name + "-remote.wav").path)
+                r.play(remote)
+                r.finish()
+                let b = WAVSink(path: dir.appendingPathComponent(name + "-board.wav").path)
+                b.play(board)
+                b.finish()
+                LineFile.sense.add(String(format: "(helper) bench %@: remote %.2f s, board %.2f s, %d gaps in the board's blocks",
+                                          name, Double(remote.count) / sampleRate, Double(board.count) / sampleRate, gaps))
+                self.clip = nil
+            default:
+                break
+            }
+        }
+    }
+}
+
+if options.input == nil && options.inject == nil { Sense.start() }
+
 let portPath = options.input == nil ? waitForPort(named: options.port) : "" // a named port not there yet is waited for too
 
 let player: AudioSink = options.wav.map { WAVSink(path: $0) } ?? Player(deviceName: options.device)
@@ -483,11 +638,15 @@ final class CursorLog {
 }
 let cursorLog = CursorLog()
 
-/// The usage log: each action the board reports ("SYN USE ...": a button's tap, hold or press, a touch's summary, a
-/// dictation key) and each dictation's length, one timestamped line each, appended to
-/// ~/Library/Logs/syndactyl/usage.log. Which mapping and when, never any text. usage-report.py reads it.
-final class UsageLog {
+/// A log file in ~/Library/Logs/syndactyl/, one timestamped line at a time, safe from any thread. Two of them: the usage
+/// log (each action a board reports, "SYN USE ..." from the C6 or "remote: USE ..." from the Sense, and each
+/// dictation's length: which mapping and when, never any text; usage-report.py reads it), and the Sense's console log.
+final class LineFile {
+    static let usage = LineFile(name: "usage.log")
+    static let sense = LineFile(name: "sense.log")
+
     private var handle: FileHandle?
+    private let lock = NSLock()
     private let format: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
@@ -495,9 +654,9 @@ final class UsageLog {
         return f
     }()
 
-    init() {
+    init(name: String) {
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/syndactyl")
-        let url = dir.appendingPathComponent("usage.log")
+        let url = dir.appendingPathComponent(name)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: url.path) {
             FileManager.default.createFile(atPath: url.path, contents: nil)
@@ -507,12 +666,13 @@ final class UsageLog {
     }
 
     func add(_ what: String) {
-        guard let handle else { return }
-        handle.write(Data("\(format.string(from: Date())) \(what)\n".utf8))
+        lock.lock()
+        defer { lock.unlock() }
+        handle?.write(Data("\(format.string(from: Date())) \(what)\n".utf8))
     }
 }
 
-let usageLog = UsageLog()
+var usageLog: LineFile { LineFile.usage } // a lazily made static: safe to use from threads started before this line
 
 /// Reads an audio file as 16 kHz mono 16-bit samples, whatever its own format.
 func loadSamples(_ path: String) -> [Int16] {

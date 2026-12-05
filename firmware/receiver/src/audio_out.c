@@ -59,6 +59,12 @@ struct press {
 };
 static struct press presses[PRESS_RECORDS];
 static uint32_t press_count;
+static void (*mic_listener)(bool open);
+
+void audio_out_set_mic_listener(void (*listener)(bool open))
+{
+	mic_listener = listener;
+}
 
 static struct press *current_press(void)
 {
@@ -179,6 +185,9 @@ static void terminal_update(const struct device *dev, uint8_t terminal, bool ena
 		}
 		k_spin_unlock(&lock, key);
 		LOG_INF("microphone %s by the host", enabled ? "opened" : "closed");
+		if (mic_listener) {
+			mic_listener(enabled);
+		}
 	}
 }
 

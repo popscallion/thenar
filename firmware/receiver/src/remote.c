@@ -20,8 +20,10 @@
 #include <opus.h>
 
 #include "audio_out.h"
+#include "data_out.h"
 #include "hid_out.h"
 #include "keymap.h"
+#include "mic_in.h"
 #include "remote.h"
 #include "siri_remote.h"
 #include "touchpad.h"
@@ -131,6 +133,9 @@ static void decoder_thread(void *a, void *b, void *c)
 		if (f.kind == FRAME_START) {
 			opus_decoder_ctl(decoder, OPUS_RESET_STATE);
 			have_seq = false;
+			if (f.seq) {
+				audio_out_flush(); /* what the board's own microphone left in the buffer */
+			}
 			audio_out_clip_start();
 			continue;
 		}
@@ -173,26 +178,80 @@ size_t remote_pending(void)
 	return audio_out_buffered() + k_msgq_num_used_get(&frames) * SIRI_REMOTE_FRAME_SAMPLES;
 }
 
+/* --- The board's own microphone: the fallback, and the benchmark. ------------------------------------------------ */
+
+/* The fallback (L's choice "a", 2026-12-05): when the computer opens the microphone with no remote press under way
+ * (dictation started from its own keyboard), the board's microphone feeds the USB microphone instead of silence.
+ * The benchmark: during each remote press, the remote's Opus frames and the board's microphone both go out of the data
+ * port, recorded on the computer as two files for comparing the two microphones.
+ */
+static atomic_t clip_active;
+static atomic_t onboard_live; /* the board's microphone is feeding the USB microphone */
+static bool fallback = true;
+static bool bench;
+static uint32_t bench_clip;
+static uint16_t bench_seq;
+
+static void onboard_to_usb(const int16_t *pcm, size_t n)
+{
+	audio_out_push(pcm, n);
+}
+
+static void onboard_to_bench(const int16_t *pcm, size_t n)
+{
+	data_out_bytes("PCM", bench_clip, bench_seq++, (const uint8_t *)pcm, n * sizeof(int16_t));
+}
+
+static void on_mic(bool open)
+{
+	if (open && fallback && !atomic_get(&clip_active)) {
+		if (mic_in_start(onboard_to_usb) == 0) {
+			atomic_set(&onboard_live, 1);
+			LOG_INF("fallback: the board's microphone feeds the USB microphone");
+		}
+	} else if (!open && atomic_cas(&onboard_live, 1, 0)) {
+		mic_in_stop();
+		LOG_INF("fallback: off");
+	}
+}
+
 /* --- The remote's sink. ---------------------------------------------------------------------------------------- */
 
 static uint8_t battery = 0xFF;
 
 static void on_clip_start(uint32_t clip_id)
 {
-	ARG_UNUSED(clip_id);
-	enqueue(FRAME_START, 0, NULL, 0);
+	bool was_onboard = atomic_cas(&onboard_live, 1, 0);
+
+	atomic_set(&clip_active, 1);
+	if (was_onboard) {
+		mic_in_stop();
+	}
+	enqueue(FRAME_START, was_onboard ? 1 : 0, NULL, 0);
+	if (bench) {
+		bench_clip = clip_id;
+		bench_seq = 0;
+		data_out_line("SYN START %u %d opus", clip_id, SIRI_REMOTE_SAMPLE_RATE_HZ);
+		mic_in_start(onboard_to_bench);
+	}
 }
 
 static void on_frame(uint32_t clip_id, uint16_t seq, const uint8_t *opus, size_t len)
 {
-	ARG_UNUSED(clip_id);
 	enqueue(FRAME_AUDIO, seq, opus, len);
+	if (bench) {
+		data_out_bytes("OPUS", clip_id, seq, opus, len);
+	}
 }
 
 static void on_clip_end(uint32_t clip_id)
 {
-	ARG_UNUSED(clip_id);
+	atomic_set(&clip_active, 0);
 	enqueue(FRAME_END, 0, NULL, 0);
+	if (bench) {
+		mic_in_stop();
+		data_out_line("SYN STOP %u", clip_id);
+	}
 }
 
 static void on_note(const char *text)
@@ -410,6 +469,10 @@ int remote_init(void)
 	k_thread_name_set(&decoder_tdata, "opus");
 	keymap_init(&map_output);
 	touchpad_init(&pad_output);
+	if (mic_in_init() != 0 || data_out_init() != 0) {
+		fallback = false; /* no board microphone or data port: the rest still works */
+	}
+	audio_out_set_mic_listener(on_mic);
 	siri_remote_start(&remote_sink);
 	return 0;
 }
@@ -529,3 +592,52 @@ static int cmd_conns(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 SHELL_CMD_REGISTER(conns, NULL, "Bluetooth connections: role, interval, latency", cmd_conns);
+
+static int on_off(const struct shell *sh, size_t argc, char **argv, bool *flag)
+{
+	if (argc == 2) {
+		if (strcmp(argv[1], "on") == 0) {
+			*flag = true;
+		} else if (strcmp(argv[1], "off") == 0) {
+			*flag = false;
+		} else {
+			shell_error(sh, "on or off");
+			return -EINVAL;
+		}
+	}
+	return 0;
+}
+
+static void print_mic(const struct shell *sh)
+{
+	struct mic_in_stats m;
+	struct data_out_stats d;
+
+	mic_in_get_stats(&m);
+	data_out_get_stats(&d);
+	shell_print(sh, "board microphone %s, %u blocks, %u errors, peak %d; data port %u lines, %u dropped (full), %u "
+		    "dropped (not open)", mic_in_running() ? "on" : "off", m.blocks, m.errors, m.peak, d.lines, d.dropped,
+		    d.closed);
+}
+
+static int cmd_bench(const struct shell *sh, size_t argc, char **argv)
+{
+	int err = on_off(sh, argc, argv, &bench);
+
+	shell_print(sh, "bench %s: each remote press also sends the remote's audio and the board's microphone out of the "
+		    "data port", bench ? "on" : "off");
+	print_mic(sh);
+	return err;
+}
+SHELL_CMD_ARG_REGISTER(bench, NULL, "The microphone benchmark: bench [on | off]", cmd_bench, 1, 1);
+
+static int cmd_fallback(const struct shell *sh, size_t argc, char **argv)
+{
+	int err = on_off(sh, argc, argv, &fallback);
+
+	shell_print(sh, "fallback %s: with no remote press, the board's microphone feeds the USB microphone (now %s)",
+		    fallback ? "on" : "off", atomic_get(&onboard_live) ? "feeding" : "idle");
+	print_mic(sh);
+	return err;
+}
+SHELL_CMD_ARG_REGISTER(fallback, NULL, "The board's microphone as the fallback: fallback [on | off]", cmd_fallback, 1, 1);

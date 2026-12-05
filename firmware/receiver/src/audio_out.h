@@ -33,6 +33,9 @@ size_t audio_out_buffered(void);
 /* Whether the host has the microphone open now. */
 bool audio_out_mic_open(void);
 
+/* Called (from the USB stack's thread) when the host opens or closes the microphone. */
+void audio_out_set_mic_listener(void (*listener)(bool open));
+
 struct audio_out_stats {
 	uint32_t samples_in;
 	uint32_t samples_out;

@@ -43,6 +43,11 @@
 		};
 	};
 
+	/* The board's own microphone: its power switch on at boot (as in Zephyr's DMIC sample for this board). */
+	msm261d3526hicpm-c-en {
+		regulator-boot-on;
+	};
+
 	/* Keyboard, consumer keys and mouse in one HID device, with report ids (src/hid_out.c); no boot protocol, which
 	 * allows only a plain keyboard or a plain mouse.
 	 */
@@ -52,5 +57,17 @@
 		protocol-code = "none";
 		in-report-size = <9>;
 		in-polling-period-us = <1000>;
+	};
+};
+
+/* The board's PDM microphone (src/mic_in.c). */
+&pdm0 {
+	status = "okay";
+};
+
+/* A second USB serial port for data (src/data_out.c): the microphone benchmark. */
+&zephyr_udc0 {
+	cdc_acm_data: cdc_acm_data {
+		compatible = "zephyr,cdc-acm-uart";
 	};
 };
