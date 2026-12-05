@@ -123,10 +123,21 @@ static void on_output_report(const struct device *dev, const uint16_t len, const
 	ARG_UNUSED(buf);
 }
 
+/* The host choosing the boot or report protocol. Required: the device tree declares a boot keyboard (protocol-code
+ * "keyboard"), and Zephyr's HID class refuses to register one without this callback, which failed USB set-up as a whole
+ * (MEASURED 2026-12-05, the first real board). The report is the boot keyboard's 8 bytes either way, so nothing changes.
+ */
+static void on_set_protocol(const struct device *dev, const uint8_t proto)
+{
+	ARG_UNUSED(dev);
+	LOG_INF("keyboard protocol: %s", proto == HID_PROTOCOL_BOOT ? "boot" : "report");
+}
+
 static const struct hid_device_ops ops = {
 	.iface_ready = on_iface_ready,
 	.get_report = on_get_report,
 	.set_report = on_set_report,
+	.set_protocol = on_set_protocol,
 	.output_report = on_output_report,
 };
 
