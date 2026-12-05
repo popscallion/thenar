@@ -532,6 +532,9 @@ enum Sense {
         } else if line.contains("remote: Siri up: clip") {
             CapCue.released()
         }
+        if let r = line.range(of: #"remote battery (\d+)%"#, options: .regularExpression) {
+            LineFile.battery.add(String(line[r].dropFirst("remote battery ".count).dropLast()))
+        }
         if let r = line.range(of: "remote: USE ") {
             usageLog.add(String(line[r.upperBound...]))
         } else if let r = line.range(of: #"audio_out: press \d+: (\d+) ms"#, options: .regularExpression),
@@ -714,6 +717,7 @@ let cursorLog = CursorLog()
 final class LineFile {
     static let usage = LineFile(name: "usage.log")
     static let sense = LineFile(name: "sense.log")
+    static let battery = LineFile(name: "battery.log") // the remote's level, one reading a line, every 10 minutes
 
     private var handle: FileHandle?
     private let lock = NSLock()

@@ -467,11 +467,12 @@ static uint8_t on_battery(struct bt_conn *conn, uint8_t err, struct bt_gatt_read
 	if (data && length >= 1) {
 		uint8_t percent = MIN(((const uint8_t *)data)[0], 100);
 
-		if (percent != stats.battery) {
-			stats.battery = percent;
-			if (sink && sink->battery) {
-				sink->battery(percent);
-			}
+		/* Every reading, not only changes: a long-term log then shows the reads going on while the level holds, so a
+		 * gap in it means the receiver was off, not that nothing changed.
+		 */
+		stats.battery = percent;
+		if (sink && sink->battery) {
+			sink->battery(percent);
 		}
 	}
 	return BT_GATT_ITER_STOP;

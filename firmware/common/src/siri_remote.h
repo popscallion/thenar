@@ -41,7 +41,7 @@ struct siri_remote_sink {
 	bool (*dictation_allowed)(void);
 	/* Optional (may be NULL): the link to the remote dropped (let go of any keys its buttons were holding). */
 	void (*disconnected)(void);
-	/* Optional (may be NULL): the remote's battery level, read when it is ready and every 10 minutes. */
+	/* Optional (may be NULL): the remote's battery level, each reading: when it is ready and every 10 minutes. */
 	void (*battery)(uint8_t percent);
 };
 
