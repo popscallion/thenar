@@ -7,6 +7,7 @@
  */
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 
 #include <zephyr/audio/dmic.h>
@@ -34,6 +35,52 @@ static atomic_t running;
 static K_SEM_DEFINE(started, 0, 1);
 static struct mic_in_stats stats;
 
+/* Clean-up of the raw signal (MEASURED 2026-12-05 with the benchmark): it wanders slowly (84% of one window's energy
+ * below 100 Hz), starts with a thump (a full-scale sample in the first blocks), and is 11 to 14 dB quieter than the
+ * remote's at the same distance. So: a 100 Hz second-order high-pass, a gain ("micgain"), and the first blocks after a
+ * start dropped.
+ */
+#define SKIP_BLOCKS 5 /* 100 ms */
+static int gain_db = 12;
+static float gain = 3.98f;
+static uint32_t skip;
+static float hp_x1, hp_x2, hp_y1, hp_y2;
+/* Butterworth high-pass, 100 Hz at 16 kHz (RBJ cookbook, Q 0.7071), normalised by a0. */
+#define HP_B0 0.97261f
+#define HP_B1 (-1.94523f)
+#define HP_B2 0.97261f
+#define HP_A1 (-1.94448f)
+#define HP_A2 0.94598f
+static int16_t cleaned[MIC_IN_BLOCK_SAMPLES];
+
+static size_t clean(const int16_t *in, size_t n)
+{
+	n = MIN(n, (size_t)MIC_IN_BLOCK_SAMPLES);
+	for (size_t i = 0; i < n; i++) {
+		float x = in[i];
+		float y = HP_B0 * x + HP_B1 * hp_x1 + HP_B2 * hp_x2 - HP_A1 * hp_y1 - HP_A2 * hp_y2;
+
+		hp_x2 = hp_x1;
+		hp_x1 = x;
+		hp_y2 = hp_y1;
+		hp_y1 = y;
+		y *= gain;
+		cleaned[i] = y > 32767.0f ? 32767 : y < -32768.0f ? -32768 : (int16_t)y;
+	}
+	return n;
+}
+
+void mic_in_set_gain_db(int db)
+{
+	gain_db = CLAMP(db, 0, 30);
+	gain = powf(10.0f, gain_db / 20.0f);
+}
+
+int mic_in_gain_db(void)
+{
+	return gain_db;
+}
+
 static void mic_thread(void *a, void *b, void *c)
 {
 	void *buf;
@@ -51,22 +98,25 @@ static void mic_thread(void *a, void *b, void *c)
 			stats.errors++;
 			continue;
 		}
-		const int16_t *pcm = buf;
-		size_t n = size / sizeof(int16_t);
+		size_t n = clean(buf, size / sizeof(int16_t));
 		mic_in_block_cb cb = (mic_in_block_cb)atomic_ptr_get(&sink);
 
+		k_mem_slab_free(&blocks, buf);
+		stats.blocks++;
+		if (skip > 0) {
+			skip--;
+			continue;
+		}
 		for (size_t i = 0; i < n; i++) {
-			int16_t m = pcm[i] < 0 ? (pcm[i] == INT16_MIN ? INT16_MAX : -pcm[i]) : pcm[i];
+			int16_t m = cleaned[i] < 0 ? (cleaned[i] == INT16_MIN ? INT16_MAX : -cleaned[i]) : cleaned[i];
 
 			if (m > stats.peak) {
 				stats.peak = m;
 			}
 		}
-		stats.blocks++;
 		if (cb && atomic_get(&running)) {
-			cb(pcm, n);
+			cb(cleaned, n);
 		}
-		k_mem_slab_free(&blocks, buf);
 	}
 }
 
@@ -119,6 +169,8 @@ int mic_in_start(mic_in_block_cb cb)
 		return err;
 	}
 	stats.peak = 0;
+	skip = SKIP_BLOCKS;
+	hp_x1 = hp_x2 = hp_y1 = hp_y2 = 0.0f;
 	atomic_set(&running, 1);
 	k_sem_give(&started);
 	return 0;

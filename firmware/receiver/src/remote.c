@@ -648,3 +648,13 @@ static int cmd_fallback(const struct shell *sh, size_t argc, char **argv)
 	return err;
 }
 SHELL_CMD_ARG_REGISTER(fallback, NULL, "The board's microphone as the fallback: fallback [on | off]", cmd_fallback, 1, 1);
+
+static int cmd_micgain(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc == 2) {
+		mic_in_set_gain_db((int)strtol(argv[1], NULL, 10));
+	}
+	shell_print(sh, "board microphone gain %d dB (after a 100 Hz high-pass)", mic_in_gain_db());
+	return 0;
+}
+SHELL_CMD_ARG_REGISTER(micgain, NULL, "The board's microphone gain: micgain [0-30 dB]", cmd_micgain, 1, 1);

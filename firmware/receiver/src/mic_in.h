@@ -30,6 +30,10 @@ void mic_in_stop(void);
 
 bool mic_in_running(void);
 
+/* The gain applied after the high-pass, 0 to 30 dB (12 by default). */
+void mic_in_set_gain_db(int db);
+int mic_in_gain_db(void);
+
 struct mic_in_stats {
 	uint32_t blocks;
 	uint32_t errors;
