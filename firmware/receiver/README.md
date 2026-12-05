@@ -25,6 +25,12 @@ As for the tethered prototype: the first time, double-tap the reset button, then
 `path/to/syndactyl/firmware/scripts/flash-uf2.sh build/zephyr/zephyr.uf2 --match "syndactyl receiver"`. After that
 no button presses are needed.
 
+## After flashing
+
+macOS may take the board for a new device after a flash that changes its USB layout (classes or interfaces added,
+removed or reordered), and a dictation app's microphone list then shows a second "syndactyl receiver": choose the
+current one.
+
 ## Check
 
 - The computer lists "syndactyl receiver" as a sound input and a keyboard. macOS may open its keyboard set-up
