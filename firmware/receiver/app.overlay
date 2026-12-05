@@ -2,7 +2,7 @@
  * Copyright (c) 2026 The syndactyl authors
  * SPDX-License-Identifier: Apache-2.0
  *
- * A USB Audio Class 2 microphone (mono, 16 kHz, 16-bit) and a HID keyboard (see ../common/src/keyboard.c).
+ * A USB Audio Class 2 microphone (mono, 16 kHz, 16-bit) and a HID keyboard and mouse (see src/hid_out.c).
  */
 
 #include <zephyr/dt-bindings/usb/audio.h>
@@ -43,11 +43,14 @@
 		};
 	};
 
-	hid_keyboard: hid_keyboard {
+	/* Keyboard, consumer keys and mouse in one HID device, with report ids (src/hid_out.c); no boot protocol, which
+	 * allows only a plain keyboard or a plain mouse.
+	 */
+	hid_remote: hid_remote {
 		compatible = "zephyr,hid-device";
 		label = "syndactyl keyboard";
-		protocol-code = "keyboard";
-		in-report-size = <8>;
+		protocol-code = "none";
+		in-report-size = <9>;
 		in-polling-period-us = <1000>;
 	};
 };

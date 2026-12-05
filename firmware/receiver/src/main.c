@@ -14,11 +14,13 @@
 
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/settings/settings.h>
 #include <zephyr/shell/shell.h>
 
 #include "audio_out.h"
 #include "keyboard.h"
 #include "link.h"
+#include "remote.h"
 #include "usb_device.h"
 
 LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
@@ -103,14 +105,14 @@ SHELL_CMD_ARG_REGISTER(tail, NULL, "Show or set the key tail: tail [ms]", cmd_ta
 /* Each start-up step's result, for "boot": a step that fails no longer stops the others, so USB and the console come up
  * whatever else failed (2026-12-05: on the first real board, a failure before USB left nothing to read it on).
  */
-static int boot_audio = -1, boot_keyboard = -1, boot_usb = -1, boot_link = -1;
+static int boot_audio = -1, boot_keyboard = -1, boot_usb = -1, boot_link = -1, boot_remote = -1;
 
 static int cmd_boot(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
-	shell_print(sh, "boot: audio %d, keyboard %d, usb %d, link %d (0 is ok)", boot_audio, boot_keyboard, boot_usb,
-		    boot_link);
+	shell_print(sh, "boot: audio %d, keyboard %d, usb %d, link %d, remote %d (0 is ok)", boot_audio, boot_keyboard,
+		    boot_usb, boot_link, boot_remote);
 	return 0;
 }
 SHELL_CMD_REGISTER(boot, NULL, "Show each start-up step's result", cmd_boot);
@@ -121,10 +123,17 @@ int main(void)
 	boot_keyboard = keyboard_init();
 	boot_usb = syndactyl_usb_enable();
 	boot_link = link_init();
-	if (boot_audio || boot_keyboard || boot_usb || boot_link) {
-		LOG_ERR("start-up: audio %d, keyboard %d, usb %d, link %d", boot_audio, boot_keyboard, boot_usb, boot_link);
+	if (boot_link == 0) {
+		settings_load(); /* the identity address, the remote's bond and address, the dictation key, the pocket lock */
+		link_start_advertising();
+		boot_remote = remote_init();
+	}
+	if (boot_audio || boot_keyboard || boot_usb || boot_link || boot_remote) {
+		LOG_ERR("start-up: audio %d, keyboard %d, usb %d, link %d, remote %d", boot_audio, boot_keyboard, boot_usb,
+			boot_link, boot_remote);
 	} else {
-		LOG_INF("receiver up: USB microphone %d Hz mono, keyboard (F18), watch link", AUDIO_SAMPLE_RATE_HZ);
+		LOG_INF("receiver up: USB microphone %d Hz mono, keyboard and mouse, watch link, Siri Remote",
+			AUDIO_SAMPLE_RATE_HZ);
 	}
 	return 0;
 }

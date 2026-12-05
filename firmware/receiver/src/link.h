@@ -12,6 +12,11 @@
 /* Start Bluetooth and advertise the watch link service. Returns 0 on success. */
 int link_init(void);
 
+/* Start advertising to the watch. Call after settings_load(): until then the board has no identity address, and
+ * advertising fails (-EAGAIN).
+ */
+void link_start_advertising(void);
+
 /* How long the key stays down after a clip's audio has played out, in ms. */
 void link_set_tail_ms(uint32_t ms);
 uint32_t link_tail_ms(void);

@@ -38,11 +38,18 @@ USBD_DESC_CONFIG_DEFINE(desc_fs_config, "Full-Speed Configuration");
 /* Bus-powered, no remote wakeup, 100 mA. */
 USBD_CONFIGURATION_DEFINE(fs_config, 0, 50, &desc_fs_config);
 
+/* An app may define this to hear the USB stack's messages (suspend, resume, ...); by default nothing listens. */
+__weak void syndactyl_usb_event(const struct usbd_msg *msg)
+{
+	ARG_UNUSED(msg);
+}
+
 static void usb_message(struct usbd_context *const ctx, const struct usbd_msg *const msg)
 {
 	ARG_UNUSED(ctx);
 
 	uf2_bootloader_on_usb_msg(msg);
+	syndactyl_usb_event(msg);
 }
 
 int syndactyl_usb_enable(void)

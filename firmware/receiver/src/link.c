@@ -18,6 +18,7 @@
 #include "audio_out.h"
 #include "keyboard.h"
 #include "link.h"
+#include "remote.h"
 #include "watch_link.h"
 
 LOG_MODULE_REGISTER(link, LOG_LEVEL_INF);
@@ -73,9 +74,10 @@ static void sink_clip_end(uint32_t clip_id)
 	audio_out_clip_end();
 }
 
+/* The clip key for both handhelds: the dictation key, or Right Command with the remote's layer held (remote.c). */
 static int sink_key(bool down)
 {
-	return keyboard_set(KEY_F18, down);
+	return remote_clip_key(down);
 }
 
 static const struct watch_link_sink usb_sink = {
@@ -83,7 +85,7 @@ static const struct watch_link_sink usb_sink = {
 	.audio = sink_audio,
 	.gap = sink_gap,
 	.clip_end = sink_clip_end,
-	.pending = audio_out_buffered,
+	.pending = remote_pending,
 	.flush = audio_out_flush,
 	.key = sink_key,
 };
@@ -102,10 +104,23 @@ static struct bt_gatt_cb gatt_callbacks = {
 	.att_mtu_updated = on_mtu_updated,
 };
 
+/* The watch connects to this board; the board connects to the Siri Remote itself (remote.c). Only the first is this
+ * file's.
+ */
+static bool is_watch(struct bt_conn *conn)
+{
+	struct bt_conn_info info;
+
+	return bt_conn_get_info(conn, &info) == 0 && info.role == BT_CONN_ROLE_PERIPHERAL;
+}
+
 static void on_connected(struct bt_conn *conn, uint8_t err)
 {
 	struct bt_conn_info info;
 
+	if (!is_watch(conn)) {
+		return;
+	}
 	if (err) {
 		LOG_WRN("connection failed (0x%02x)", err);
 		return;
@@ -119,6 +134,9 @@ static void on_connected(struct bt_conn *conn, uint8_t err)
 
 static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 {
+	if (conn != current) {
+		return;
+	}
 	LOG_INF("watch disconnected (0x%02x)", reason);
 	watch_link_disconnected(conn);
 	connected = false;
@@ -174,8 +192,12 @@ int link_init(void)
 		return err;
 	}
 	bt_gatt_cb_register(&gatt_callbacks);
-	k_work_submit(&advertise_work);
 	return 0;
+}
+
+void link_start_advertising(void)
+{
+	k_work_submit(&advertise_work);
 }
 
 void link_set_tail_ms(uint32_t ms)
