@@ -16,6 +16,9 @@ bindir="$HOME/Library/Application Support/syndactyl"
 domain="gui/$(id -u)"
 
 launchctl bootout "$domain/$label" 2>/dev/null || true
+# bootout returns before the agent is gone; starting it again too soon fails ("Bootstrap failed: 5").
+i=0
+while launchctl print "$domain/$label" >/dev/null 2>&1 && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 if [ "${1:-}" = remove ]; then
 	rm -f "$plist"
 	echo "removed $label"
@@ -41,5 +44,5 @@ cat > "$plist" <<PLIST
 </dict>
 </plist>
 PLIST
-launchctl bootstrap "$domain" "$plist"
+launchctl bootstrap "$domain" "$plist" 2>/dev/null || { sleep 1; launchctl bootstrap "$domain" "$plist"; }
 echo "started $label; log: $logdir/snap.log"
