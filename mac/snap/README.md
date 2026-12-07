@@ -15,8 +15,14 @@ a notification for each touch the board reports.
   on macOS 27 the list is called "Device Control and Data Access"). A rebuild signed ad hoc needs it granted again:
   remove the old entry and add the new app.
 - Settings, read every second: `defaults write org.syndactyl.snap reach 40` (points), `linger 1.0` (seconds after a
-  lift), `hold 40` (milliseconds a click waits for its button-up), `enabled 1`, `log 1` (each scan's time and target to
+  lift), `hold 40` (milliseconds a click waits for its button-up), `enabled 1`, `log 1` (each change of target to
   `~/Library/Logs/syndactyl/snap.log`).
+- Directional selection: a fast, steady move makes the highlight run ahead of the pointer along the move, so a flick
+  selects the next target that way, and a click lands on it (the pointer then jumps there). Slow moves snap to the
+  nearest target, as before. `ahead 120` (points the highlight may run ahead; 0 turns this off), `settle 0` (seconds a
+  run-ahead highlight stays when the pointer stops short; 0, it stays until the pointer moves into another target),
+  `line 1` (a line from the pointer to a highlight not under it), `ghost 1` (a faint dashed outline on the next target
+  that way while moving).
 - The outline: `color` (hex, `FF9F0A` orange by default), `width` (points, 2), `halo` (the dark edge's opacity, 0 to 1,
   0.55). Read every redraw; no restart needed.
 
