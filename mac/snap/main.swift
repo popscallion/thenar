@@ -341,6 +341,7 @@ final class Snap {
 
     func padDown() {
         touching = true
+        snap.queue.async { indexDirty = true }
         tick()
     }
 
@@ -361,7 +362,7 @@ final class Snap {
         let p = pointer(), reach = settings.reach
         queue.async {
             let t0 = DispatchTime.now()
-            let r = scan(at: p, reach: reach)
+            let r = indexScan(at: p, reach: reach)
             let ms = Double(DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1e6
             DispatchQueue.main.async {
                 self.scanning = false
@@ -402,12 +403,21 @@ final class Snap {
 
     func choose(from list: [(Target, CGFloat)], at p: CGPoint) {
         let best = list[0]
+        // The pointer inside a target wins outright (the smallest such, after the nesting rules).
+        if let inside = list.filter({ $0.0.frame.contains(p) }).min(by: { $0.0.frame.width * $0.0.frame.height < $1.0.frame.width * $1.0.frame.height }) {
+            target = inside.0
+            challenger = nil
+            return
+        }
         guard let cur = target, let mine = list.first(where: { sameTarget($0.0, cur) }) else {
             target = best.0
             challenger = nil
             return
         }
-        if sameTarget(best.0, cur) || distance(p, cur.frame) <= keepNear || best.1 > mine.1 - margin {
+        // Steadiness scaled to the current target's size: a small icon yields at once, a big row holds a little.
+        let size = min(cur.frame.width, cur.frame.height)
+        let hold = min(keepNear, size * 0.25), win = max(2, size * 0.2)
+        if sameTarget(best.0, cur) || distance(p, cur.frame) <= hold || best.1 > mine.1 - win {
             challenger = nil
             return
         }
@@ -478,6 +488,7 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
         releaseHeld(redirect: true)
         e.location = at
         if settings.log { say("click moved to \(Int(at.x)),\(Int(at.y))") }
+        snap.queue.async { indexDirty = true }
         DispatchQueue.main.async { moveCursor(to: at) }
         return e
     case .leftMouseDragged, .rightMouseDragged, .mouseMoved:
