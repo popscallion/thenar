@@ -1,0 +1,19 @@
+# syndactyl-snap
+
+Selection snapping for the remote's pointer on macOS. While the thumb is on the remote's touchpad, and for a second
+after it lifts, the nearest clickable thing within a short reach of the pointer is outlined, and a click lands on it.
+Over text, documents and images a click lands exactly where the pointer is. The pointer moves as it always does (the
+receiver is an ordinary USB mouse, with macOS acceleration); only where a click lands changes.
+
+It learns that the thumb is on the touchpad from the receiver's helper (`../../firmware/receiver-c6/host`), which posts
+a notification for each touch the board reports.
+
+- `build.sh`: builds `syndactyl-snap.app` here (signed ad hoc unless `SIGN_IDENTITY` names an identity; with an ad-hoc
+  signature macOS asks for Accessibility permission again after each rebuild).
+- `install.sh`: copies it to `~/Library/Application Support/syndactyl/` and starts it at login; `install.sh remove`
+  stops it. The first start asks for Accessibility permission.
+- Settings, read every second: `defaults write org.syndactyl.snap reach 40` (points), `linger 1.0` (seconds after a
+  lift), `hold 40` (milliseconds a click waits for its button-up), `enabled 1`, `log 1` (each scan's time and target to
+  `~/Library/Logs/syndactyl/snap.log`).
+
+Licence: Apache-2.0 (`../../LICENSE`).

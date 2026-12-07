@@ -28,6 +28,8 @@ struct touchpad_output {
 	 * the finger-scroll steps, the edge-scroll steps, and whether it was a drag.
 	 */
 	void (*touch_done)(int ms, int px, int scroll, int circle, bool drag);
+	/* Optional (may be NULL): a touch has started (the finger landed). */
+	void (*touch_start)(void);
 };
 
 void touchpad_init(const struct touchpad_output *out);

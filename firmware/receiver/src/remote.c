@@ -434,11 +434,18 @@ static void pad_touch_done(int ms, int px, int scroll, int circle, bool drag)
 	LOG_INF("USE touch %d ms %d px %d scroll %d circle%s", ms, px, scroll, circle, drag ? " drag" : "");
 }
 
+/* For the computer's helper: the thumb is on the pad (it ends at the "USE touch" line). */
+static void pad_touch_start(void)
+{
+	LOG_INF("pad down");
+}
+
 static const struct touchpad_output pad_output = {
 	.move = pad_move,
 	.scroll = pad_scroll,
 	.trace = pad_trace,
 	.touch_done = pad_touch_done,
+	.touch_start = pad_touch_start,
 };
 
 /* --- Pause while the computer has USB suspended (asleep). -------------------------------------------------------- */

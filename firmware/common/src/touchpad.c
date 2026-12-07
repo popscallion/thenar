@@ -358,6 +358,9 @@ static void handle(const struct frame *f)
 		}
 		touching = true;
 		touch_t0 = f->at;
+		if (out && out->touch_start) {
+			out->touch_start();
+		}
 		touch_px = touch_scroll = touch_circle = 0;
 		touch_drag = false;
 		frames = 0;

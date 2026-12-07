@@ -527,6 +527,13 @@ enum Sense {
             return
         }
         LineFile.sense.add(line)
+        // The thumb on the remote's touchpad, for syndactyl-snap (mac/snap): "pad down" when it lands, the usage
+        // line "USE touch ..." when it lifts.
+        if line.contains("remote: pad down") {
+            padNotify("down")
+        } else if line.contains("remote: USE touch ") {
+            padNotify("up")
+        }
         if line.contains("remote: Siri down: clip") {
             CapCue.pressed()
         } else if line.contains("remote: Siri up: clip") {
@@ -604,6 +611,13 @@ enum Sense {
 /// On time: macOS lets a background program's timers run late by up to about a tenth of their length to save power, and
 /// asyncAfter's 50 s cue fired at 53.3 s (MEASURED 2026-12-05). So a timer with 10 ms of leeway, and the helper
 /// declares its timing latency-critical (activity, below).
+/// Tell syndactyl-snap whether the thumb is on the remote's touchpad.
+func padNotify(_ state: String) {
+    DistributedNotificationCenter.default().postNotificationName(Notification.Name("org.syndactyl.pad"),
+                                                                 object: state, userInfo: nil,
+                                                                 deliverImmediately: true)
+}
+
 enum CapCue {
     static let lock = NSLock()
     static var generation = 0
