@@ -43,6 +43,14 @@ struct Settings {
 
 var settings = Settings.read()
 
+/// The outline's colour: the setting "color" (hex, e.g. FF9F0A), bright orange by default.
+var outlineColor: NSColor {
+    let hex = (UserDefaults.standard.string(forKey: "color") ?? "FF9F0A").trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+    guard hex.count == 6, let v = UInt32(hex, radix: 16) else { return .systemOrange }
+    return NSColor(srgbRed: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255,
+                   blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+}
+
 func say(_ text: String) {
     let f = DateFormatter()
     f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
@@ -293,7 +301,7 @@ final class Outline {
     /// Show the outline round r (global, top-left origin).
     func show(_ r: CGRect) {
         guard let primary = NSScreen.screens.first else { return }
-        let pad: CGFloat = 3
+        let pad: CGFloat = 4
         let cocoa = NSRect(x: r.minX - pad, y: primary.frame.height - r.maxY - pad,
                            width: r.width + 2 * pad, height: r.height + 2 * pad)
         panel.setFrame(cocoa, display: true)
@@ -315,10 +323,15 @@ final class Outline {
 
 final class OutlineView: NSView {
     override func draw(_ dirtyRect: NSRect) {
-        let r = bounds.insetBy(dx: 1.5, dy: 1.5)
+        // Two-tone, never the system accent colour (selected menu items and buttons are drawn in it): a dark halo
+        // under a bright stroke reads on light, dark and accent-coloured backgrounds alike.
+        let r = bounds.insetBy(dx: 2.5, dy: 2.5)
         let path = NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5)
+        path.lineWidth = 4.5
+        NSColor.black.withAlphaComponent(0.55).setStroke()
+        path.stroke()
         path.lineWidth = 2
-        NSColor.controlAccentColor.withAlphaComponent(0.9).setStroke()
+        outlineColor.setStroke()
         path.stroke()
     }
 }
