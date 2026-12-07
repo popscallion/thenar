@@ -26,6 +26,7 @@ struct Settings {
     var holdMs: Int = 40
     var enabled = true
     var log = false
+    var probe = false
 
     static func read() -> Settings {
         let d = UserDefaults.standard   // the app's own domain, org.syndactyl.snap
@@ -35,6 +36,7 @@ struct Settings {
         if d.object(forKey: "hold") != nil { s.holdMs = max(5, min(200, d.integer(forKey: "hold"))) }
         if d.object(forKey: "enabled") != nil { s.enabled = d.bool(forKey: "enabled") }
         if d.object(forKey: "log") != nil { s.log = d.bool(forKey: "log") }
+        if d.object(forKey: "probe") != nil { s.probe = d.bool(forKey: "probe") }
         return s
     }
 }
@@ -117,7 +119,14 @@ func labelOf(_ e: AXUIElement) -> String {
 }
 
 /// e as a candidate target, or nil.
+var whyNot = ""   // the last candidate() verdict, for the probe
+
 func candidate(_ e: AXUIElement, role: String) -> Target? {
+    let t = candidateCore(e, role: role)
+    return t
+}
+
+func candidateCore(_ e: AXUIElement, role: String) -> Target? {
     let kind: Kind
     if controlRoles.contains(role) {
         kind = .control
@@ -126,15 +135,17 @@ func candidate(_ e: AXUIElement, role: String) -> Target? {
     } else if genericRoles.contains(role), pressable(e) {
         kind = .generic
     } else {
+        whyNot = genericRoles.contains(role) ? "not pressable" : "role not a target"
         return nil
     }
-    if let enabled = attr(e, kAXEnabledAttribute) as? Bool, !enabled { return nil }
-    guard let f = frameOf(e) else { return nil }
+    if let enabled = attr(e, kAXEnabledAttribute) as? Bool, !enabled { whyNot = "not enabled"; return nil }
+    guard let f = frameOf(e) else { whyNot = "no frame"; return nil }
     switch kind {
-    case .control: if f.width > 900 || f.height > 300 { return nil }
-    case .row: if f.width > 1400 || f.height > 160 { return nil }
-    case .generic: if f.width > 600 || f.height > 120 { return nil }
+    case .control: if f.width > 900 || f.height > 300 { whyNot = "too big"; return nil }
+    case .row: if f.width > 1400 || f.height > 160 { whyNot = "too big"; return nil }
+    case .generic: if f.width > 600 || f.height > 120 { whyNot = "too big"; return nil }
     }
+    whyNot = "ok"
     return Target(frame: f, role: role, label: labelOf(e), kind: kind)
 }
 
@@ -179,8 +190,12 @@ func score(_ t: Target, _ p: CGPoint) -> CGFloat {
 enum ScanResult { case targets([(Target, CGFloat)]), exact, none }
 
 /// Every target within reach of p, best first (rules above), or an exact click.
+var probeLines = [String]()
+var probeLast = CGPoint(x: -1, y: -1)
+
 func scan(at p: CGPoint, reach: CGFloat) -> ScanResult {
     var found = [Target]()
+    probeLines.removeAll()
     var leafAtPointer: String?
 
     func gather(_ q: CGPoint, isPointer: Bool) {
@@ -188,8 +203,21 @@ func scan(at p: CGPoint, reach: CGFloat) -> ScanResult {
         var e: AXUIElement?
         guard AXUIElementCopyElementAtPosition(root, Float(q.x), Float(q.y), &e) == .success, var cur = e else { return }
         if isPointer { leafAtPointer = attr(cur, kAXRoleAttribute) as? String }
-        for _ in 0...4 {
-            guard let role = attr(cur, kAXRoleAttribute) as? String, !stopRoles.contains(role) else { return }
+        for level in 0...4 {
+            let roleNow = attr(cur, kAXRoleAttribute) as? String ?? "?"
+            if isPointer && settings.probe {
+                let f = frameOf(cur).map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "no frame"
+                let sub = attr(cur, kAXSubroleAttribute) as? String ?? "-"
+                var names: CFArray?
+                AXUIElementCopyActionNames(cur, &names)
+                let acts = (names as? [String] ?? []).map { $0.replacingOccurrences(of: "AX", with: "") }.joined(separator: ",")
+                let en = (attr(cur, kAXEnabledAttribute) as? Bool).map { $0 ? "en" : "DISABLED" } ?? "en?"
+                var verdict = "stop"
+                if !stopRoles.contains(roleNow) { _ = candidate(cur, role: roleNow); verdict = whyNot }
+                probeLines.append("  \(level) \(roleNow)/\(sub) \(f) [\(acts)] \(en) \"\(labelOf(cur))\": \(verdict)")
+            }
+            guard roleNow != "?", !stopRoles.contains(roleNow) else { return }
+            let role = roleNow
             if let t = candidate(cur, role: role), !found.contains(where: { sameTarget($0, t) }) { found.append(t) }
             guard let parent = attr(cur, kAXParentAttribute) else { return }
             cur = parent as! AXUIElement
@@ -228,6 +256,13 @@ func scan(at p: CGPoint, reach: CGFloat) -> ScanResult {
         if distance(p, t.frame) <= reach { kept.append((t, score(t, p))) }
     }
     kept.sort { $0.1 < $1.1 }
+    if settings.probe, abs(p.x - probeLast.x) + abs(p.y - probeLast.y) > 3 {
+        probeLast = p
+        say("probe at \(Int(p.x)),\(Int(p.y)): chain under the pointer")
+        for l in probeLines { say(l) }
+        say("  found \(found.count): " + found.map { "\($0.role)@\(Int($0.frame.minX)),\(Int($0.frame.minY))" }.joined(separator: " "))
+        say("  kept \(kept.count): " + kept.prefix(5).map { "\($0.0.role) \"\($0.0.label)\" s=\(Int($0.1))" }.joined(separator: " | "))
+    }
 
     // Over text, documents and images not inside a target: an exact click.
     if let leaf = leafAtPointer, exactRoles.contains(leaf), !kept.contains(where: { $0.0.frame.contains(p) }) {
@@ -299,7 +334,7 @@ final class Snap {
     let queue = DispatchQueue(label: "org.syndactyl.snap.scan", qos: .userInteractive)
     var scans = 0, scanMsTotal = 0.0, scanMsWorst = 0.0
 
-    var active: Bool { settings.enabled && (touching || Date() < activeUntil) }
+    var active: Bool { settings.enabled && trustedNow && (touching || Date() < activeUntil) }
 
     /// The pointer, global top-left origin.
     func pointer() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
@@ -391,6 +426,7 @@ final class Snap {
     }
 }
 
+var trustedNow = false
 let snap = Snap()
 
 // MARK: - Moving the click (event tap)
@@ -477,6 +513,7 @@ let trusted = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnr
 say("syndactyl-snap starting; Accessibility \(trusted ? "granted" : "not yet granted (waiting)")")
 
 func begin() {
+    trustedNow = true
     guard startTap() else {
         say("cannot create the event tap; retrying in 5 s")
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { begin() }
@@ -501,7 +538,10 @@ DistributedNotificationCenter.default().addObserver(forName: Notification.Name("
 }
 
 Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in snap.tick() }
-Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in settings = Settings.read() }
+Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+    settings = Settings.read()
+    Inventory.check(UserDefaults.standard.string(forKey: "inventory"))
+}
 Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in snap.report() }
 
 app.run()
