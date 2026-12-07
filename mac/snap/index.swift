@@ -77,8 +77,8 @@ func askForAccessibility(_ pid: pid_t, _ app: AXUIElement) {
 
 /// Walk from root, collecting visible targets. clip: what of the subtree can be on screen.
 func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Target], nodes: inout Int, deadline: Date) {
-    var stack: [(AXUIElement, CGRect, Int)] = [(root, clip, 0)]
-    while let (e, c, depth) = stack.popLast() {
+    var stack: [(AXUIElement, CGRect, Int, Bool)] = [(root, clip, 0, false)]
+    while let (e, c, depth, inWeb) = stack.popLast() {
         nodes += 1
         if nodes > 4000 || Date() > deadline { return }
         guard let role = attr(e, kAXRoleAttribute) as? String else { continue }
@@ -87,7 +87,10 @@ func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Target], node
         var clipHere = c
         if let f = f, role == "AXScrollArea" || role == "AXWindow" || role == "AXMenu" { clipHere = c.intersection(f) }
         if let f = f, !clipHere.isNull, !stopRoles.contains(role) || role == "AXMenuBar" {
-            if clipHere.contains(CGPoint(x: f.midX, y: f.midY)), let t = candidate(e, role: role),
+            // In a web page every element has AXPress (Chromium, Electron), so a generic one there says nothing: only
+            // real controls, links and rows count (paragraphs, code blocks and text lines were outlined otherwise).
+            if clipHere.contains(CGPoint(x: f.midX, y: f.midY)), !(inWeb && genericRoles.contains(role)),
+               let t = candidate(e, role: role),
                !found.contains(where: { sameTarget($0, t) }) {
                 found.append(t)
             }
@@ -95,7 +98,7 @@ func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Target], node
         if role == "AXMenu" && f == nil { continue }   // a closed menu: its items are not on screen
         if depth < 40, !clipHere.isNull {
             for k in (attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? []).reversed() {
-                stack.append((k, clipHere, depth + 1))
+                stack.append((k, clipHere, depth + 1, inWeb || role == "AXWebArea"))
             }
         }
     }
@@ -200,6 +203,7 @@ func dedupe(_ found: [Target], at p: CGPoint) -> [Target] {
 struct Pool {
     var targets: [Target]
     var exactAtPointer: Bool
+    var editableAtPointer = false
     var at: CGPoint
     var when: TimeInterval
 }
@@ -213,18 +217,25 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
         Recognizer.shared.request(key: ix.key, frame: ix.window)
     }
     let near = all.filter { distance(p, $0.frame) <= radius }
-    var exact = false
-    if !near.contains(where: { $0.frame.contains(p) }) {
-        let app = AXUIElementCreateApplication(ix.pid)
-        AXUIElementSetMessagingTimeout(app, 0.05)
-        var e: AXUIElement?
-        if AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &e) == .success, let leaf = e,
-           let role = attr(leaf, kAXRoleAttribute) as? String, exactRoles.contains(role) {
-            exact = true
+    // What is under the pointer: editable text (a click there always lands exactly, whatever is highlighted), or text,
+    // a document or an image (exact unless a target is round the pointer).
+    var exact = false, editable = false
+    let app = AXUIElementCreateApplication(ix.pid)
+    AXUIElementSetMessagingTimeout(app, 0.05)
+    var e: AXUIElement?
+    if AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &e) == .success, var cur = e {
+        if let role = attr(cur, kAXRoleAttribute) as? String, exactRoles.contains(role) { exact = true }
+        for _ in 0..<8 {
+            let role = attr(cur, kAXRoleAttribute) as? String ?? ""
+            if editableRoles.contains(role) { editable = true; break }
+            if stopRoles.contains(role) { break }
+            guard let parent = attr(cur, kAXParentAttribute) else { break }
+            cur = parent as! AXUIElement
         }
     }
+    if near.contains(where: { $0.frame.contains(p) }) { exact = false }
     if settings.probe {
-        say("probe at \(Int(p.x)),\(Int(p.y)): \(ix.targets.count) indexed, \(near.count) near\(exact ? ", exact" : "")")
+        say("probe at \(Int(p.x)),\(Int(p.y)): \(ix.targets.count) indexed, \(near.count) near\(exact ? ", exact" : "")\(editable ? ", editable" : "")")
     }
-    return Pool(targets: near, exactAtPointer: exact, at: p, when: now)
+    return Pool(targets: near, exactAtPointer: exact, editableAtPointer: editable, at: p, when: now)
 }

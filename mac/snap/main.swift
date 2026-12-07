@@ -18,8 +18,8 @@
 // of motion (further the faster it moves), so a flick selects the next target that way; the pointer itself stays free.
 // When it moves slowly, the nearest target within reach is outlined, as above. Settings: ahead (points the highlight may
 // run ahead of the pointer, 120; 0 turns directional selection off), settle (seconds after the last fast move that a
-// run-ahead highlight stays when the pointer stops short; 0, never settling back), line (1: a line from the pointer to a
-// highlight that is not under it), ghost (1: a faint outline on the next target that way while moving).
+// run-ahead highlight stays when the pointer stops short; 0, never settling back), line (1: the beam, an arrow from the
+// pointer along its motion, as long as the lookahead), ghost (1: a faint outline on the next target that way while moving).
 
 import AppKit
 import ApplicationServices
@@ -96,6 +96,8 @@ let stopRoles: Set<String> = [
 let exactRoles: Set<String> = [
     "AXTextArea", "AXTextField", "AXSearchField", "AXComboBox", "AXStaticText", "AXImage", "AXSlider",
 ]
+/// Editable text: a click with the pointer on it is never moved.
+let editableRoles: Set<String> = ["AXTextArea", "AXTextField", "AXSearchField", "AXComboBox"]
 let innerControlReach: CGFloat = 6   // a control inside a row wins within this many points of the pointer
 
 enum Kind { case control, row, generic }
@@ -313,25 +315,31 @@ final class Outline {
         panel.alphaValue = 0
     }
 
+    var shown = false
+
     /// Show the outline round r (global, top-left origin).
     func show(_ r: CGRect) {
         guard let primary = NSScreen.screens.first else { return }
         let pad: CGFloat = 4
         let cocoa = NSRect(x: r.minX - pad, y: primary.frame.height - r.maxY - pad,
                            width: r.width + 2 * pad, height: r.height + 2 * pad)
-        panel.setFrame(cocoa, display: true)
-        view.needsDisplay = true
-        if panel.alphaValue < 1 {
+        if panel.frame != cocoa {
+            panel.setFrame(cocoa, display: true)
+            view.needsDisplay = true
+        }
+        if !shown {
+            shown = true
             panel.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { $0.duration = 0.08; panel.animator().alphaValue = 1 }
         }
     }
 
     func hide(fade: TimeInterval = 0.25) {
-        guard panel.alphaValue > 0 else { return }
+        guard shown else { return }
+        shown = false
         NSAnimationContext.runAnimationGroup({ $0.duration = fade; panel.animator().alphaValue = 0 },
                                              completionHandler: { [weak self] in
-            if self?.panel.alphaValue == 0 { self?.panel.orderOut(nil) }
+            if let o = self, !o.shown { o.panel.orderOut(nil) }
         })
     }
 }
@@ -430,7 +438,7 @@ final class Guide {
         return CGPoint(x: p.x - panel.frame.minX, y: primaryH - p.y - panel.frame.minY)
     }
 
-    func update(line: (CGPoint, CGPoint)?, ghost: CGRect?, ghostAlpha: CGFloat) {
+    func update(line: (CGPoint, CGPoint)?, lineAlpha: CGFloat = 1, ghost: CGRect?, ghostAlpha: CGFloat) {
         if line == nil && ghost == nil {
             if panel.isVisible { panel.orderOut(nil) }
             view.line = nil; view.ghost = nil
@@ -449,9 +457,10 @@ final class Guide {
             return abs(a.x - b.x) > 0.5 || abs(a.y - b.y) > 0.5
         }
         let changed = moved(view.line?.0, newLine?.0) || moved(view.line?.1, newLine?.1) || view.ghost != newGhost ||
-            abs(view.ghostAlpha - ghostAlpha) > 0.03
+            abs(view.ghostAlpha - ghostAlpha) > 0.03 || abs(view.lineAlpha - lineAlpha) > 0.03
         guard changed else { return }
         view.line = newLine
+        view.lineAlpha = lineAlpha
         view.ghost = newGhost
         view.ghostAlpha = ghostAlpha
         view.needsDisplay = true
@@ -459,21 +468,31 @@ final class Guide {
 }
 
 final class GuideView: NSView {
-    var line: (CGPoint, CGPoint)?
+    var line: (CGPoint, CGPoint)?     // the beam: from the pointer along the motion
+    var lineAlpha: CGFloat = 0
     var ghost: CGRect?
     var ghostAlpha: CGFloat = 0
 
     override func draw(_ dirtyRect: NSRect) {
         if let (a, b) = line {
+            let dx = b.x - a.x, dy = b.y - a.y, len = max(1, (dx * dx + dy * dy).squareRoot())
+            let ux = dx / len, uy = dy / len
+            let start = CGPoint(x: a.x + ux * 10, y: a.y + uy * 10)   // clear of the pointer arrow
             let path = NSBezierPath()
-            path.move(to: a)
+            path.move(to: start)
             path.line(to: b)
+            // An arrowhead at the lookahead point.
+            let hx = b.x - ux * 7, hy = b.y - uy * 7
+            path.move(to: CGPoint(x: hx - uy * 5, y: hy + ux * 5))
+            path.line(to: b)
+            path.line(to: CGPoint(x: hx + uy * 5, y: hy - ux * 5))
             path.lineCapStyle = .round
-            path.lineWidth = 3.5
-            NSColor.black.withAlphaComponent(0.4).setStroke()
+            path.lineJoinStyle = .round
+            path.lineWidth = 4
+            NSColor.black.withAlphaComponent(0.45 * lineAlpha).setStroke()
             path.stroke()
-            path.lineWidth = 1.5
-            outlineColor.withAlphaComponent(0.85).setStroke()
+            path.lineWidth = 2
+            outlineColor.withAlphaComponent(lineAlpha).setStroke()
             path.stroke()
         }
         if let g = ghost {
@@ -511,13 +530,39 @@ final class Snap {
     /// The pointer, global top-left origin.
     func pointer() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
 
+    /// The Mac's own trackpad or another app taking over: stop at once (no linger), and read the screen afresh.
+    func stop(_ why: String) {
+        guard touching || Date() < activeUntil || target != nil else { return }
+        if settings.log { say("stop: \(why)") }
+        touching = false
+        activeUntil = .distantPast
+        aimed = nil
+        pool = nil
+        set(nil)
+        outline.hide(fade: 0.1)
+        guide.update(line: nil, ghost: nil, ghostAlpha: 0)
+        queue.async { indexDirty = true }
+    }
+
+    /// Another app came forward: what was highlighted may now be covered. Drop it and read the screen afresh; the
+    /// thumb may still be on the pad (a click that switched apps), so snapping carries on.
+    func refresh(_ why: String) {
+        if settings.log { say("refresh: \(why)") }
+        aimed = nil
+        pool = nil
+        set(nil)
+        queue.async { indexDirty = true }
+    }
+
     func padDown() {
+        if settings.log { say("pad down") }
         touching = true
         touchedAt = now()
         snap.queue.async { indexDirty = true; Recognizer.shared.results.removeAll() }
     }
 
     func padUp() {
+        if settings.log { say("pad up") }
         touching = false
         activeUntil = Date().addingTimeInterval(settings.linger)
         // A lift moves the thumb: keep the target from just before it.
@@ -535,6 +580,10 @@ final class Snap {
     /// What a click now should hit: a press moves the thumb, so the target from 100 ms before.
     func clickTarget() -> Target? {
         let t = now()
+        if let pl = pool, pl.editableAtPointer, t - pl.when < 0.3 {
+            let p = pointer()
+            if hypot(pl.at.x - p.x, pl.at.y - p.y) < 30 { return nil }
+        }
         guard t - touchedAt > 0.1 || !touching else { return target }
         return history.contains(where: { $0.t <= t - 0.1 }) ? targetAt(t - 0.1) : target
     }
@@ -592,16 +641,23 @@ final class Snap {
         } else {
             chooseSlow(pool, p, t)
         }
+        // The beam: where the pointer is heading, as soon as it moves, before any hop: it fades in from 40 pt/s and is
+        // full from the speed at which the highlight starts to run ahead; its length is how far ahead it looks.
+        var beam: ((CGPoint, CGPoint), CGFloat)?
+        let sp = motion.speed
+        if settings.line, touching, sp > 40, settings.ahead > 0 {
+            let d = motion.direction ?? CGVector(dx: motion.vel.dx / sp, dy: motion.vel.dy / sp)
+            let len = max(24, min(sp * 0.12, settings.ahead))
+            beam = ((p, CGPoint(x: p.x + d.dx * len, y: p.y + d.dy * len)),
+                    motion.direction != nil ? 0.9 : 0.35 * min(1, (sp - 40) / 80))
+        }
         if let tg = target, touching {
             outline.show(tg.frame)
-            let np = nearestPoint(tg.frame, p)
-            let line = settings.line && hypot(np.x - p.x, np.y - p.y) > 8 ? (p, np) : nil
-            let gh = settings.ghost ? ghost : nil
-            guide.update(line: line, ghost: gh?.0, ghostAlpha: gh?.1 ?? 0)
-        } else {
-            guide.update(line: nil, ghost: nil, ghostAlpha: 0)
+        } else if target == nil || !touching {
             if target == nil { outline.hide(fade: 0.1) }
         }
+        let gh = settings.ghost && touching && target != nil ? ghost : nil
+        guide.update(line: beam?.0, lineAlpha: beam?.1 ?? 0, ghost: gh?.0, ghostAlpha: gh?.1 ?? 0)
         if !touching, Date() >= activeUntil { outline.hide() }
     }
 
@@ -661,13 +717,17 @@ final class Snap {
     func chooseSlow(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) {
         mode = "slow"
         let kept = dedupe(pool.targets, at: p)
-        if let a = aimed, kept.contains(where: { sameTarget($0, a) }), distance(p, a.frame) <= max(settings.ahead, settings.reach),
+        if let a = aimed, !pool.editableAtPointer, kept.contains(where: { sameTarget($0, a) }), distance(p, a.frame) <= max(settings.ahead, settings.reach),
            settings.settle == 0 || t - lastFast < settings.settle,
            !kept.contains(where: { $0.frame.contains(p) && !sameTarget($0, a) }) {
             if !sameTarget(target, a) { set(a) }
             return
         }
         aimed = nil
+        if pool.editableAtPointer, !kept.contains(where: { $0.frame.contains(p) }) {
+            set(nil)
+            return
+        }
         let near = kept.filter { distance(p, $0.frame) <= settings.reach }.map { ($0, score($0, p)) }.sorted { $0.1 < $1.1 }
         if near.isEmpty || (pool.exactAtPointer && !near.contains(where: { $0.0.frame.contains(p) })) {
             set(nil)
@@ -750,6 +810,10 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
         return e
     }
     if e.getIntegerValueField(.eventSourceUserData) == myTag { return e }
+    if type.rawValue == 29 {   // a gesture: the Mac's own trackpad is in use
+        DispatchQueue.main.async { snap.stop("trackpad") }
+        return e
+    }
     switch type {
     case .leftMouseDown, .rightMouseDown:
         // A click while the remote is in use, with a target the pointer is not already on: hold the button-down
@@ -780,7 +844,7 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
 func startTap() -> Bool {
     let mask: CGEventMask = [CGEventType.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
                              .leftMouseDragged, .rightMouseDragged]
-        .reduce(0) { $0 | (1 << CGEventMask($1.rawValue)) }
+        .reduce(0) { $0 | (1 << CGEventMask($1.rawValue)) } | (1 << 29)
     guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                        eventsOfInterest: mask,
                                        callback: { _, type, event, _ in
@@ -828,6 +892,8 @@ DistributedNotificationCenter.default().addObserver(forName: Notification.Name("
 }
 
 Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { _ in snap.frame() }
+NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil,
+                                                  queue: .main) { _ in snap.refresh("another app came forward") }
 Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
     settings = Settings.read()
     Inventory.check(UserDefaults.standard.string(forKey: "inventory"))
