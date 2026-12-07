@@ -16,9 +16,8 @@ enum Inventory {
 
     /// Called every second with the setting's value; runs once per new value.
     static func check(_ value: String?) {
-        guard let v = value, !v.isEmpty else { return }
-        if lastRequest == nil { lastRequest = v; return }   // the value present at start is not a request
-        guard v != lastRequest else { return }
+        if lastRequest == nil { lastRequest = value ?? ""; return }   // the value present at start is not a request
+        guard let v = value, !v.isEmpty, v != lastRequest else { return }
         lastRequest = v
         run()
     }
@@ -31,6 +30,7 @@ enum Inventory {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         say("inventory: writing \(dir.path)")
         capture(into: dir)
+        writeWindows(to: dir.appendingPathComponent("windows.jsonl"))
         DispatchQueue.global(qos: .utility).async {
             let n = dump(into: dir.appendingPathComponent("elements.jsonl"))
             say("inventory: \(n) elements written")
@@ -63,6 +63,23 @@ enum Inventory {
                 say("inventory: no pictures (\(error.localizedDescription)); grant Screen Recording to get them")
             }
         }
+    }
+
+    /// The on-screen windows, front to back (z-order), so a reader can tell which elements are covered.
+    static func writeWindows(to file: URL) {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return }
+        var out = ""
+        for (z, w) in list.enumerated() {
+            let b = w[kCGWindowBounds as String] as? [String: CGFloat] ?? [:]
+            let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+            let pid = w[kCGWindowOwnerPID as String] as? Int ?? 0
+            let layer = w[kCGWindowLayer as String] as? Int ?? 0
+            let alpha = w[kCGWindowAlpha as String] as? Double ?? 1
+            out += "{\"z\":\(z),\"pid\":\(pid),\"owner\":\(json(owner)),\"layer\":\(layer),\"alpha\":\(alpha),"
+            out += "\"x\":\(Int(b["X"] ?? 0)),\"y\":\(Int(b["Y"] ?? 0)),\"w\":\(Int(b["Width"] ?? 0)),\"h\":\(Int(b["Height"] ?? 0))}\n"
+        }
+        try? out.write(to: file, atomically: true, encoding: .utf8)
     }
 
     // MARK: Elements
@@ -125,7 +142,8 @@ enum Inventory {
         guard let out = try? FileHandle(forWritingTo: file) else { return 0 }
         defer { try? out.close() }
         var total = 0
-        var budget = 60000
+        var budget = 0
+        let perPart = 4000   // elements per window, menu bar or app part: one huge tree must not starve the rest
         let me = ProcessInfo.processInfo.processIdentifier
 
         // Apps with on-screen windows: their windows.
@@ -142,26 +160,28 @@ enum Inventory {
             AXUIElementSetMessagingTimeout(app, 0.1)
             if onScreen.contains(pid) {
                 for (i, w) in ((attr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []).enumerated() {
-                    total += walk(w, source: "window \(i)", app: name, pid: pid, out: out, budget: &budget)
+                    budget = perPart; total += walk(w, source: "window \(i)", app: name, pid: pid, out: out, budget: &budget)
                 }
             }
             // Menu bar extras (the right-side icons) of every running app.
             if let extras = attr(app, "AXExtrasMenuBar") {
-                total += walk(extras as! AXUIElement, source: "menu extras", app: name, pid: pid, out: out,
+                budget = perPart; total += walk(extras as! AXUIElement, source: "menu extras", app: name, pid: pid, out: out,
                               budget: &budget)
             }
             // The frontmost app's menu bar (File, Edit, ...).
             if appRef.isActive, let bar = attr(app, kAXMenuBarAttribute) {
-                total += walk(bar as! AXUIElement, source: "app menu bar", app: name, pid: pid, out: out,
+                budget = perPart; total += walk(bar as! AXUIElement, source: "app menu bar", app: name, pid: pid, out: out,
                               budget: &budget)
             }
             // The Dock and other system UI with no ordinary windows.
+            // EVOLUTION POINT: system UI processes walked whole, whether or not they have ordinary windows
+            // (Mission Control and App Expose live in the Dock; picture-in-picture in PIPAgent).
             if ["com.apple.dock", "com.apple.controlcenter", "com.apple.systemuiserver",
-                "com.apple.notificationcenterui"].contains(name), !onScreen.contains(pid) {
-                total += walk(app, source: "system ui", app: name, pid: pid, out: out, budget: &budget)
+                "com.apple.notificationcenterui", "com.apple.Spotlight", "com.apple.PIPAgent",
+                "com.apple.CharacterPaletteIM", "com.apple.WindowManager"].contains(name) {
+                budget = perPart; total += walk(app, source: "system ui", app: name, pid: pid, out: out, budget: &budget)
             }
         }
-        if budget <= 0 { say("inventory: stopped at the element budget") }
         return total
     }
 }
