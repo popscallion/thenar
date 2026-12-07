@@ -28,7 +28,7 @@ struct Settings {
     var log = false
 
     static func read() -> Settings {
-        let d = UserDefaults(suiteName: "org.syndactyl.snap") ?? .standard
+        let d = UserDefaults.standard   // the app's own domain, org.syndactyl.snap
         var s = Settings()
         if d.object(forKey: "reach") != nil { s.reach = CGFloat(max(0, min(200, d.double(forKey: "reach")))) }
         if d.object(forKey: "linger") != nil { s.linger = max(0, min(10, d.double(forKey: "linger"))) }

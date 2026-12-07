@@ -11,7 +11,9 @@ a notification for each touch the board reports.
 - `build.sh`: builds `syndactyl-snap.app` here (signed ad hoc unless `SIGN_IDENTITY` names an identity; with an ad-hoc
   signature macOS asks for Accessibility permission again after each rebuild).
 - `install.sh`: copies it to `~/Library/Application Support/syndactyl/` and starts it at login; `install.sh remove`
-  stops it. The first start asks for Accessibility permission.
+  stops it. The first start asks for Accessibility permission (System Settings, Privacy & Security, Accessibility;
+  on macOS 27 the list is called "Device Control and Data Access"). A rebuild signed ad hoc needs it granted again:
+  remove the old entry and add the new app.
 - Settings, read every second: `defaults write org.syndactyl.snap reach 40` (points), `linger 1.0` (seconds after a
   lift), `hold 40` (milliseconds a click waits for its button-up), `enabled 1`, `log 1` (each scan's time and target to
   `~/Library/Logs/syndactyl/snap.log`).
