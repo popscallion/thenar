@@ -43,8 +43,8 @@ MAPPINGS = {
     "back.words": "Backspace held into word delete",
     "L+back.press": "Forward Delete",
     "L+back.words": "Forward Delete held into word delete",
-    "mute.tap": "Paste",
-    "mute.hold": "Raycast dictation history",
+    "mute.tap": "Homerow click mode",
+    "mute.hold": "Homerow search mode",
     "L+mute.tap": "Copy",
     "L+mute.hold": "Raycast clipboard history",
     "play.tap": "Return",
@@ -65,7 +65,7 @@ KEEP = {"L+tv.hold", "L+power.hold", "power.hold"}
 EDITING = {
     "back.press", "back.words", "L+back.press", "L+back.words", "centre.hold", "L+centre.hold", "play.tap",
     "up.press", "right.press", "down.press", "left.press", "L+up.press", "L+right.press", "L+down.press",
-    "L+left.press", "mute.tap", "power.tap",
+    "L+left.press", "power.tap",
 }
 AFTER_S = 10.0  # an editing action this soon after a dictation ends counts as fixing it
 

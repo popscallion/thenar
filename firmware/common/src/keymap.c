@@ -20,7 +20,8 @@
 #define M_GUI   0x08
 
 #define U_C      0x06
-#define U_D      0x07
+#define U_F      0x09
+#define U_H      0x0B
 #define U_Q      0x14
 #define U_V      0x19
 #define U_W      0x1A
@@ -102,8 +103,9 @@ static const struct state_map map[BUTTONS][2] = {
 	[5] = {NOTHING, NOTHING},
 	/* Back: Backspace, faster then by words; Forward Delete, the same. */
 	[6] = {REPEAT_FAST(KEY(0, U_BKSP), KEY(M_ALT, U_BKSP)), REPEAT_FAST(KEY(0, U_DEL), KEY(M_ALT, U_DEL))},
-	/* Mute: Paste, Raycast's dictation history; Copy, Raycast's clipboard history. */
-	[7] = {TAP_HOLD(KEY(M_GUI, U_V), KEY(M_CTRL | M_SHIFT | M_ALT | M_GUI, U_D)),
+	/* Mute: Homerow's click mode (Control+Option+Command+H), its search mode (Control+Option+Command+F); Copy,
+	 * Raycast's clipboard history. Homerow's shortcuts as set on the Mac it runs on. */
+	[7] = {TAP_HOLD(KEY(M_CTRL | M_ALT | M_GUI, U_H), KEY(M_CTRL | M_ALT | M_GUI, U_F)),
 	       TAP_HOLD(KEY(M_GUI, U_C), KEY(M_GUI | M_SHIFT, U_V))},
 	/* Play/Pause: Return or the layer, handled apart. */
 	[8] = {NOTHING, NOTHING},
