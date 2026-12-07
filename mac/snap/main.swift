@@ -545,7 +545,8 @@ final class Snap {
         challenger = nil
         history.append((now(), t))
         let cut = now() - 2
-        history.removeAll { $0.t < cut && history.count > 2 }
+        // Drop changes older than 2 s, keeping the last of them (it is the target as of any later moment).
+        if let i = history.lastIndex(where: { $0.t < cut }), i > 0 { history.removeFirst(i) }
         if settings.log {
             if let t = t {
                 say("\(mode): \(t.role) \"\(t.label)\" \(Int(t.frame.minX)),\(Int(t.frame.minY)) " +
