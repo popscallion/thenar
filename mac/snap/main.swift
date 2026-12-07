@@ -327,10 +327,13 @@ final class OutlineView: NSView {
         // under a bright stroke reads on light, dark and accent-coloured backgrounds alike.
         let r = bounds.insetBy(dx: 2.5, dy: 2.5)
         let path = NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5)
-        path.lineWidth = 4.5
-        NSColor.black.withAlphaComponent(0.55).setStroke()
+        let d = UserDefaults.standard
+        let width = d.object(forKey: "width") != nil ? CGFloat(max(1, min(6, d.double(forKey: "width")))) : 2
+        let halo = d.object(forKey: "halo") != nil ? CGFloat(max(0, min(1, d.double(forKey: "halo")))) : 0.55
+        path.lineWidth = width + 2.5
+        NSColor.black.withAlphaComponent(halo).setStroke()
         path.stroke()
-        path.lineWidth = 2
+        path.lineWidth = width
         outlineColor.setStroke()
         path.stroke()
     }
@@ -354,7 +357,7 @@ final class Snap {
 
     func padDown() {
         touching = true
-        snap.queue.async { indexDirty = true }
+        snap.queue.async { indexDirty = true; Recognizer.shared.results.removeAll() }
         tick()
     }
 
@@ -501,7 +504,7 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
         releaseHeld(redirect: true)
         e.location = at
         if settings.log { say("click moved to \(Int(at.x)),\(Int(at.y))") }
-        snap.queue.async { indexDirty = true }
+        snap.queue.async { indexDirty = true; Recognizer.shared.results.removeAll() }
         DispatchQueue.main.async { moveCursor(to: at) }
         return e
     case .leftMouseDragged, .rightMouseDragged, .mouseMoved:
@@ -538,6 +541,7 @@ say("syndactyl-snap starting; Accessibility \(trusted ? "granted" : "not yet gra
 
 func begin() {
     trustedNow = true
+    Recognizer.shared.warm()
     guard startTap() else {
         say("cannot create the event tap; retrying in 5 s")
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { begin() }

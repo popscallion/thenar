@@ -17,5 +17,7 @@ a notification for each touch the board reports.
 - Settings, read every second: `defaults write org.syndactyl.snap reach 40` (points), `linger 1.0` (seconds after a
   lift), `hold 40` (milliseconds a click waits for its button-up), `enabled 1`, `log 1` (each scan's time and target to
   `~/Library/Logs/syndactyl/snap.log`).
+- The outline: `color` (hex, `FF9F0A` orange by default), `width` (points, 2), `halo` (the dark edge's opacity, 0 to 1,
+  0.55). Read every redraw; no restart needed.
 
 Licence: Apache-2.0 (`../../LICENSE`).

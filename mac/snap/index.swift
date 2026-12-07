@@ -34,8 +34,10 @@ final class Index {
     let built: Date
     let ms: Double
     let nodes: Int
-    init(key: String, pid: pid_t, targets: [Target], ms: Double, nodes: Int) {
+    let window: CGRect
+    init(key: String, pid: pid_t, targets: [Target], ms: Double, nodes: Int, window: CGRect) {
         self.key = key; self.pid = pid; self.targets = targets; self.built = Date(); self.ms = ms; self.nodes = nodes
+        self.window = window
     }
 }
 
@@ -167,7 +169,7 @@ func indexAt(_ p: CGPoint) -> Index? {
         }
     }
     let ms = Date().timeIntervalSince(t0) * 1000
-    let ix = Index(key: key, pid: w.pid, targets: found, ms: ms, nodes: nodes)
+    let ix = Index(key: key, pid: w.pid, targets: found, ms: ms, nodes: nodes, window: w.frame.intersection(onScreen))
     indexes[key] = ix
     if indexes.count > 40 { indexes = indexes.filter { Date().timeIntervalSince($0.value.built) < 30 } }
     if settings.log || settings.probe {
@@ -196,7 +198,12 @@ func dedupe(_ found: [Target], at p: CGPoint) -> [Target] {
 /// What a click at p should hit, from the index.
 func indexScan(at p: CGPoint, reach: CGFloat) -> ScanResult {
     guard let ix = indexAt(p) else { return .none }
-    let near = ix.targets.filter { distance(p, $0.frame) <= max(reach, innerControlReach) }
+    var all = ix.targets
+    if !ix.key.hasPrefix("menu bar"), ix.key != "dock" {
+        if let r = Recognizer.shared.results[ix.key] { all = mergeText(ix.targets, lines: r.lines, window: ix.window) }
+        Recognizer.shared.request(key: ix.key, frame: ix.window)
+    }
+    let near = all.filter { distance(p, $0.frame) <= max(reach, innerControlReach) }
     let kept = dedupe(near, at: p).map { ($0, score($0, p)) }.sorted { $0.1 < $1.1 }
     // Over text, documents and images not inside a target: an exact click.
     if !kept.contains(where: { $0.0.frame.contains(p) }) {
