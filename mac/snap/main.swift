@@ -48,21 +48,44 @@ func say(_ text: String) {
 }
 
 // MARK: - Finding targets (Accessibility)
+//
+// Like the hint apps (Vimac, Scoot, Neru), gather every candidate at and around the pointer, filter, drop nested
+// duplicates, then choose; do not stop at the first "clickable" thing under the pointer, which in Chromium-based apps is
+// usually a whole pane.
 
-/// Roles a click snaps to when nothing better is said by the element's actions.
-let clickableRoles: Set<String> = [
+/// Real controls: always targets.
+let controlRoles: Set<String> = [
     "AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXMenuItem",
-    "AXMenuBarItem", "AXDisclosureTriangle", "AXTab", "AXSegment", "AXIncrementor", "AXColorWell", "AXDockItem",
+    "AXMenuBarItem", "AXDockItem", "AXTab", "AXDisclosureTriangle", "AXIncrementor", "AXColorWell", "AXSegment",
+]
+/// Rows and cards: targets when not huge; a real control inside one wins only when the pointer is on or next to it.
+let rowRoles: Set<String> = ["AXRow", "AXCell", "AXOutlineRow"]
+/// Generic elements: targets only when pressable and small.
+let genericRoles: Set<String> = ["AXGroup", "AXStaticText", "AXImage", "AXGenericElement", "AXListItem"]
+/// Never targets, and the climb stops at them.
+let stopRoles: Set<String> = [
+    "AXWindow", "AXApplication", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXList", "AXOutline", "AXTable",
+    "AXMenuBar", "AXBrowser", "AXLayoutArea",
 ]
 /// Roles under the pointer where a click must land exactly: text, documents, images.
 let exactRoles: Set<String> = [
     "AXTextArea", "AXTextField", "AXSearchField", "AXComboBox", "AXStaticText", "AXImage", "AXSlider",
 ]
+let innerControlReach: CGFloat = 6   // a control inside a row wins within this many points of the pointer
 
-struct Target: Equatable {
+enum Kind { case control, row, generic }
+
+struct Target {
     var frame: CGRect      // global display coordinates, origin top left
     var role: String
     var label: String
+    var kind: Kind
+}
+
+func sameTarget(_ a: Target?, _ b: Target?) -> Bool {
+    guard let a = a, let b = b else { return false }
+    return a.role == b.role && abs(a.frame.minX - b.frame.minX) < 2 && abs(a.frame.minY - b.frame.minY) < 2 &&
+        abs(a.frame.width - b.frame.width) < 2 && abs(a.frame.height - b.frame.height) < 2
 }
 
 func attr(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -76,19 +99,14 @@ func frameOf(_ e: AXUIElement) -> CGRect? {
     var origin = CGPoint.zero, size = CGSize.zero
     AXValueGetValue(p as! AXValue, .cgPoint, &origin)
     AXValueGetValue(s as! AXValue, .cgSize, &size)
-    guard size.width > 1, size.height > 1, size.width < 2000, size.height < 1200 else { return nil }
+    guard size.width > 1, size.height > 1 else { return nil }
     return CGRect(origin: origin, size: size)
 }
 
-func isClickable(_ e: AXUIElement, role: String) -> Bool {
-    if clickableRoles.contains(role) { return true }
-    if role == "AXRow" || role == "AXCell" || role == "AXGroup" || role == "AXImage" || role == "AXStaticText" {
-        var names: CFArray?
-        if AXUIElementCopyActionNames(e, &names) == .success, let a = names as? [String], a.contains("AXPress") {
-            return true
-        }
-    }
-    return false
+func pressable(_ e: AXUIElement) -> Bool {
+    var names: CFArray?
+    guard AXUIElementCopyActionNames(e, &names) == .success, let a = names as? [String] else { return false }
+    return a.contains("AXPress") || a.contains("AXConfirm") || a.contains("AXPick")
 }
 
 func labelOf(_ e: AXUIElement) -> String {
@@ -98,20 +116,31 @@ func labelOf(_ e: AXUIElement) -> String {
     return ""
 }
 
-/// The clickable element at or above e (up to `up` levels), or nil.
-func clickableAncestor(_ start: AXUIElement, up: Int) -> (AXUIElement, String)? {
-    var e: AXUIElement? = start
-    for _ in 0...up {
-        guard let cur = e, let role = attr(cur, kAXRoleAttribute) as? String else { return nil }
-        if isClickable(cur, role: role) { return (cur, role) }
-        if role == "AXWindow" || role == "AXWebArea" || role == "AXApplication" { return nil }
-        e = attr(cur, kAXParentAttribute).map { $0 as! AXUIElement }
+/// e as a candidate target, or nil.
+func candidate(_ e: AXUIElement, role: String) -> Target? {
+    let kind: Kind
+    if controlRoles.contains(role) {
+        kind = .control
+    } else if rowRoles.contains(role) {
+        kind = .row
+    } else if genericRoles.contains(role), pressable(e) {
+        kind = .generic
+    } else {
+        return nil
     }
-    return nil
+    if let enabled = attr(e, kAXEnabledAttribute) as? Bool, !enabled { return nil }
+    guard let f = frameOf(e) else { return nil }
+    switch kind {
+    case .control: if f.width > 900 || f.height > 300 { return nil }
+    case .row: if f.width > 1400 || f.height > 160 { return nil }
+    case .generic: if f.width > 600 || f.height > 120 { return nil }
+    }
+    return Target(frame: f, role: role, label: labelOf(e), kind: kind)
 }
 
-/// The process owning the topmost ordinary window under point p (global, top-left origin), other than this one.
-func ownerOfWindow(at p: CGPoint) -> pid_t? {
+/// What should be hit-tested at a point: the system-wide element over the menu bar and the Dock (their items are not
+/// reachable through the window owner), otherwise the app owning the topmost ordinary window there.
+func hitRoot(at p: CGPoint) -> AXUIElement? {
     guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] else { return nil }
     let me = ProcessInfo.processInfo.processIdentifier
@@ -121,7 +150,15 @@ func ownerOfWindow(at p: CGPoint) -> pid_t? {
               let alpha = w[kCGWindowAlpha as String] as? Double, alpha > 0.05,
               let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
         let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
-        if r.contains(p) { return pid }
+        guard r.contains(p) else { continue }
+        if layer >= 20 {   // the Dock (20), the menu bar (24) and its status items (25)
+            let sys = AXUIElementCreateSystemWide()
+            AXUIElementSetMessagingTimeout(sys, 0.08)
+            return sys
+        }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.08)
+        return app
     }
     return nil
 }
@@ -132,49 +169,71 @@ func distance(_ p: CGPoint, _ r: CGRect) -> CGFloat {
     return (dx * dx + dy * dy).squareRoot()
 }
 
-enum ScanResult { case target(Target), exact, none }
+/// Lower is better: distance, a penalty for size, a bonus for real controls.
+func score(_ t: Target, _ p: CGPoint) -> CGFloat {
+    var s = distance(p, t.frame) + 0.02 * (t.frame.width * t.frame.height).squareRoot()
+    if t.kind == .control { s -= 4 }
+    return s
+}
 
-/// Find what a click at p should hit.
+enum ScanResult { case targets([(Target, CGFloat)]), exact, none }
+
+/// Every target within reach of p, best first (rules above), or an exact click.
 func scan(at p: CGPoint, reach: CGFloat) -> ScanResult {
-    guard let pid = ownerOfWindow(at: p) else { return .none }
-    let app = AXUIElementCreateApplication(pid)
-    AXUIElementSetMessagingTimeout(app, 0.08)
+    var found = [Target]()
+    var leafAtPointer: String?
 
-    func hit(_ q: CGPoint) -> AXUIElement? {
+    func gather(_ q: CGPoint, isPointer: Bool) {
+        guard let root = hitRoot(at: q) else { return }
         var e: AXUIElement?
-        return AXUIElementCopyElementAtPosition(app, Float(q.x), Float(q.y), &e) == .success ? e : nil
-    }
-
-    // Under the pointer: a clickable thing is the target; text and images mean an exact click.
-    if let e = hit(p) {
-        if let (c, role) = clickableAncestor(e, up: 4), let f = frameOf(c) {
-            return .target(Target(frame: f, role: role, label: labelOf(c)))
+        guard AXUIElementCopyElementAtPosition(root, Float(q.x), Float(q.y), &e) == .success, var cur = e else { return }
+        if isPointer { leafAtPointer = attr(cur, kAXRoleAttribute) as? String }
+        for _ in 0...4 {
+            guard let role = attr(cur, kAXRoleAttribute) as? String, !stopRoles.contains(role) else { return }
+            if let t = candidate(cur, role: role), !found.contains(where: { sameTarget($0, t) }) { found.append(t) }
+            guard let parent = attr(cur, kAXParentAttribute) else { return }
+            cur = parent as! AXUIElement
         }
-        if let role = attr(e, kAXRoleAttribute) as? String, exactRoles.contains(role) { return .exact }
     }
-    guard reach > 0 else { return .none }
 
-    // Around it: rings of sample points out to the reach; the nearest clickable thing wins.
-    var best: (Target, CGFloat)?
-    var seen = [CGRect]()
-    let rings: [CGFloat] = [reach * 0.35, reach * 0.7, reach]
-    for (i, radius) in rings.enumerated() {
-        let n = 8 + 4 * i
-        for k in 0..<n {
-            let a = Double(k) / Double(n) * 2 * Double.pi + (i % 2 == 0 ? 0 : Double.pi / Double(n))
-            let q = CGPoint(x: p.x + radius * CGFloat(cos(a)), y: p.y + radius * CGFloat(sin(a)))
-            guard let e = hit(q), let (c, role) = clickableAncestor(e, up: 4), let f = frameOf(c) else { continue }
-            if seen.contains(f) { continue }
-            seen.append(f)
-            let d = distance(p, f)
-            if d <= reach, best == nil || d < best!.1 {
-                best = (Target(frame: f, role: role, label: labelOf(c)), d)
+    gather(p, isPointer: true)
+    if reach > 0 {
+        let rings: [CGFloat] = [reach * 0.35, reach * 0.7, reach]
+        for (i, radius) in rings.enumerated() {
+            let n = 8 + 4 * i
+            for k in 0..<n {
+                let a = Double(k) / Double(n) * 2 * Double.pi + (i % 2 == 0 ? 0 : Double.pi / Double(n))
+                gather(CGPoint(x: p.x + radius * CGFloat(cos(a)), y: p.y + radius * CGFloat(sin(a))), isPointer: false)
             }
         }
-        if best != nil { break }   // an inner ring found something: farther rings cannot be nearer by much
     }
-    if let b = best { return .target(b.0) }
-    return .none
+
+    // Nested duplicates: the row wins unless the pointer is on or next to a control inside it; title text
+    // is never a target on its own). Remove: a generic inside any other target; a control inside a control; a control
+    // inside a row, unless within innerControlReach of the pointer, in which case the row goes instead.
+    func inside(_ a: Target, _ b: Target) -> Bool { !sameTarget(a, b) && b.frame.insetBy(dx: -1, dy: -1).contains(a.frame) }
+    var drop = [Int]()
+    for (i, t) in found.enumerated() {
+        for (j, o) in found.enumerated() where i != j && inside(t, o) {
+            switch (t.kind, o.kind) {
+            case (.generic, _), (.row, .row): drop.append(i)
+            case (.control, .control): drop.append(i)
+            case (.control, _): if distance(p, t.frame) > innerControlReach { drop.append(i) } else { drop.append(j) }
+            default: break
+            }
+        }
+    }
+    var kept = [(Target, CGFloat)]()
+    for (i, t) in found.enumerated() where !drop.contains(i) {
+        if distance(p, t.frame) <= reach { kept.append((t, score(t, p))) }
+    }
+    kept.sort { $0.1 < $1.1 }
+
+    // Over text, documents and images not inside a target: an exact click.
+    if let leaf = leafAtPointer, exactRoles.contains(leaf), !kept.contains(where: { $0.0.frame.contains(p) }) {
+        return .exact
+    }
+    return kept.isEmpty ? .none : .targets(kept)
 }
 
 // MARK: - The outline
@@ -275,17 +334,21 @@ final class Snap {
                 self.scanMsTotal += ms
                 self.scanMsWorst = max(self.scanMsWorst, ms)
                 switch r {
-                case .target(let t):
-                    self.target = t
-                    if self.touching { self.outline.show(t.frame) }
+                case .targets(let list):
+                    self.choose(from: list, at: p)
+                    if let t = self.target, self.touching { self.outline.show(t.frame) }
                 case .exact, .none:
                     self.target = nil
+                    self.challenger = nil
                     self.outline.hide(fade: 0.1)
                 }
                 if settings.log {
                     let what: String
                     switch r {
-                    case .target(let t): what = "\(t.role) \"\(t.label)\" \(Int(t.frame.minX)),\(Int(t.frame.minY))"
+                    case .targets(let list):
+                        let t = self.target!
+                        what = "\(t.role) \"\(t.label)\" \(Int(t.frame.minX)),\(Int(t.frame.minY)) " +
+                            "\(Int(t.frame.width))x\(Int(t.frame.height)) of \(list.count)"
                     case .exact: what = "exact"
                     case .none: what = "none"
                     }
@@ -293,6 +356,31 @@ final class Snap {
                 }
                 if !self.touching, Date() >= self.activeUntil { self.outline.hide() }
             }
+        }
+    }
+
+    /// Steadiness (no hint app has this; a tracking pointer needs it): keep the current target while the pointer is on
+    /// or near it and it is still a candidate; switch to a better one only when it wins by a margin on two scans in a
+    /// row; switch at once when the current one is gone.
+    var challenger: Target?
+    let keepNear: CGFloat = 6, margin: CGFloat = 8
+
+    func choose(from list: [(Target, CGFloat)], at p: CGPoint) {
+        let best = list[0]
+        guard let cur = target, let mine = list.first(where: { sameTarget($0.0, cur) }) else {
+            target = best.0
+            challenger = nil
+            return
+        }
+        if sameTarget(best.0, cur) || distance(p, cur.frame) <= keepNear || best.1 > mine.1 - margin {
+            challenger = nil
+            return
+        }
+        if sameTarget(challenger, best.0) {
+            target = best.0
+            challenger = nil
+        } else {
+            challenger = best.0
         }
     }
 
