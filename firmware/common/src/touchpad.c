@@ -329,6 +329,15 @@ static void edge_scroll(int lx, int ly, int x, int y)
  */
 static void flush_lag(void)
 {
+	/* Locked (Siri held, the pocket lock, the touchpad off): nothing the finger did may reach the pointer, at a lift
+	 * either. Drop what the smoothing held, so it is not sent later in one jump.
+	 */
+	if ((atomic_get(&buttons) & REMOTE_SIRI) || keymap_pocket_locked() || off) {
+		flushed = true;
+		last_fx = fx = good_x;
+		last_fy = fy = good_y;
+		return;
+	}
 	if (flushed || mode != POINTING || frames <= SETTLE_FRAMES || keymap_layer_held()) {
 		flushed = true;
 		return;
