@@ -195,29 +195,36 @@ func dedupe(_ found: [Target], at p: CGPoint) -> [Target] {
     return found.enumerated().filter { !drop.contains($0.offset) }.map { $0.element }
 }
 
-/// What a click at p should hit, from the index.
-func indexScan(at p: CGPoint, reach: CGFloat) -> ScanResult {
-    guard let ix = indexAt(p) else { return .none }
+/// The targets around p, from the index: every visible target within `radius` of p, not yet deduplicated (that depends
+/// on the point the choice is made at), and whether p is over text, a document or an image with no target round it.
+struct Pool {
+    var targets: [Target]
+    var exactAtPointer: Bool
+    var at: CGPoint
+    var when: TimeInterval
+}
+
+func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
+    let now = ProcessInfo.processInfo.systemUptime
+    guard let ix = indexAt(p) else { return Pool(targets: [], exactAtPointer: false, at: p, when: now) }
     var all = ix.targets
     if !ix.key.hasPrefix("menu bar"), ix.key != "dock" {
         if let r = Recognizer.shared.results[ix.key] { all = mergeText(ix.targets, lines: r.lines, window: ix.window) }
         Recognizer.shared.request(key: ix.key, frame: ix.window)
     }
-    let near = all.filter { distance(p, $0.frame) <= max(reach, innerControlReach) }
-    let kept = dedupe(near, at: p).map { ($0, score($0, p)) }.sorted { $0.1 < $1.1 }
-    // Over text, documents and images not inside a target: an exact click.
-    if !kept.contains(where: { $0.0.frame.contains(p) }) {
+    let near = all.filter { distance(p, $0.frame) <= radius }
+    var exact = false
+    if !near.contains(where: { $0.frame.contains(p) }) {
         let app = AXUIElementCreateApplication(ix.pid)
         AXUIElementSetMessagingTimeout(app, 0.05)
         var e: AXUIElement?
         if AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &e) == .success, let leaf = e,
            let role = attr(leaf, kAXRoleAttribute) as? String, exactRoles.contains(role) {
-            return .exact
+            exact = true
         }
     }
     if settings.probe {
-        say("probe at \(Int(p.x)),\(Int(p.y)): \(ix.targets.count) indexed, \(near.count) near, kept: " +
-            kept.prefix(4).map { "\($0.0.role) \"\($0.0.label.prefix(30))\" s=\(Int($0.1))" }.joined(separator: " | "))
+        say("probe at \(Int(p.x)),\(Int(p.y)): \(ix.targets.count) indexed, \(near.count) near\(exact ? ", exact" : "")")
     }
-    return kept.isEmpty ? .none : .targets(kept)
+    return Pool(targets: near, exactAtPointer: exact, at: p, when: now)
 }

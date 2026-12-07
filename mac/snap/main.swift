@@ -12,7 +12,14 @@
 //
 // Settings (defaults write org.syndactyl.snap NAME VALUE; read every second): reach (points, 40), linger (seconds the
 // outline and the snapping stay after a lift, 1.0), hold (milliseconds a click is held while its button-up is awaited,
-// 40), enabled (1). "log" (1) prints each scan's time and target.
+// 40), enabled (1). "log" (1) prints each change of target.
+//
+// Directional selection: when the pointer moves quickly and steadily, the highlight runs ahead of it along the direction
+// of motion (further the faster it moves), so a flick selects the next target that way; the pointer itself stays free.
+// When it moves slowly, the nearest target within reach is outlined, as above. Settings: ahead (points the highlight may
+// run ahead of the pointer, 120; 0 turns directional selection off), settle (seconds after the last fast move that a
+// run-ahead highlight stays when the pointer stops short; 0, never settling back), line (1: a line from the pointer to a
+// highlight that is not under it), ghost (1: a faint outline on the next target that way while moving).
 
 import AppKit
 import ApplicationServices
@@ -27,6 +34,10 @@ struct Settings {
     var enabled = true
     var log = false
     var probe = false
+    var ahead: CGFloat = 120
+    var settle: TimeInterval = 0
+    var line = true
+    var ghost = true
 
     static func read() -> Settings {
         let d = UserDefaults.standard   // the app's own domain, org.syndactyl.snap
@@ -37,6 +48,10 @@ struct Settings {
         if d.object(forKey: "enabled") != nil { s.enabled = d.bool(forKey: "enabled") }
         if d.object(forKey: "log") != nil { s.log = d.bool(forKey: "log") }
         if d.object(forKey: "probe") != nil { s.probe = d.bool(forKey: "probe") }
+        if d.object(forKey: "ahead") != nil { s.ahead = CGFloat(max(0, min(400, d.double(forKey: "ahead")))) }
+        if d.object(forKey: "settle") != nil { s.settle = max(0, min(10, d.double(forKey: "settle"))) }
+        if d.object(forKey: "line") != nil { s.line = d.bool(forKey: "line") }
+        if d.object(forKey: "ghost") != nil { s.ghost = d.bool(forKey: "ghost") }
         return s
     }
 }
@@ -339,95 +354,342 @@ final class OutlineView: NSView {
     }
 }
 
+// MARK: - Motion
+
+func nearestPoint(_ r: CGRect, _ q: CGPoint) -> CGPoint {
+    CGPoint(x: min(max(q.x, r.minX), r.maxX), y: min(max(q.y, r.minY), r.maxY))
+}
+
+/// The pointer's smoothed velocity, sampled every frame. A reversal resets the smoothing at once; the direction counts
+/// only when the pointer moves fast and steadily (below that speed, or when the direction wavers, it is jitter).
+struct Motion {
+    var last: CGPoint?
+    var lastT: TimeInterval = 0
+    var vel = CGVector.zero                 // points per second
+    var dirs = [(t: TimeInterval, d: CGVector)]()
+    let tau = 0.06                          // smoothing time constant, seconds
+    let fastSpeed: CGFloat = 120            // points per second
+    let maxSpread: CGFloat = 35             // degrees over the last 100 ms
+    let axisSnap: CGFloat = 20              // degrees: within this of an axis, the move counts as straight
+
+    var speed: CGFloat { (vel.dx * vel.dx + vel.dy * vel.dy).squareRoot() }
+
+    mutating func update(_ p: CGPoint, _ t: TimeInterval) {
+        defer { last = p; lastT = t }
+        guard let l = last else { return }
+        let dt = t - lastT
+        guard dt > 0.002 else { return }
+        if dt > 0.25 { vel = .zero; dirs.removeAll(); return }
+        let raw = CGVector(dx: (p.x - l.x) / CGFloat(dt), dy: (p.y - l.y) / CGFloat(dt))
+        let rs = (raw.dx * raw.dx + raw.dy * raw.dy).squareRoot()
+        if rs > 30, speed > 30, raw.dx * vel.dx + raw.dy * vel.dy < 0 {
+            vel = raw                       // a reversal cancels at once
+            dirs.removeAll()
+        } else {
+            let a = CGFloat(1 - exp(-dt / tau))
+            vel = CGVector(dx: vel.dx + (raw.dx - vel.dx) * a, dy: vel.dy + (raw.dy - vel.dy) * a)
+        }
+        if rs > 30 { dirs.append((t, CGVector(dx: raw.dx / rs, dy: raw.dy / rs))) }
+        dirs.removeAll { t - $0.t > 0.1 }
+    }
+
+    /// The direction of a fast, steady move (snapped to an axis when near one), or nil.
+    var direction: CGVector? {
+        let s = speed
+        guard s >= fastSpeed, dirs.count >= 2 else { return nil }
+        let u = CGVector(dx: vel.dx / s, dy: vel.dy / s)
+        let cosMax = cos(maxSpread * .pi / 180)
+        guard dirs.allSatisfy({ $0.d.dx * u.dx + $0.d.dy * u.dy >= cosMax }) else { return nil }
+        let sinSnap = sin(axisSnap * .pi / 180)
+        if abs(u.dy) <= sinSnap { return CGVector(dx: u.dx > 0 ? 1 : -1, dy: 0) }
+        if abs(u.dx) <= sinSnap { return CGVector(dx: 0, dy: u.dy > 0 ? 1 : -1) }
+        return u
+    }
+}
+
+// MARK: - The guide (a line to a run-ahead highlight, a ghost on the next target)
+
+final class Guide {
+    let panel: NSPanel
+    let view = GuideView()
+
+    init() {
+        panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.overlayWindow)))
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        panel.contentView = view
+    }
+
+    /// Global top-left points to this panel's view.
+    func local(_ p: CGPoint) -> CGPoint {
+        let primaryH = NSScreen.screens.first?.frame.height ?? 0
+        return CGPoint(x: p.x - panel.frame.minX, y: primaryH - p.y - panel.frame.minY)
+    }
+
+    func update(line: (CGPoint, CGPoint)?, ghost: CGRect?, ghostAlpha: CGFloat) {
+        if line == nil && ghost == nil {
+            if panel.isVisible { panel.orderOut(nil) }
+            view.line = nil; view.ghost = nil
+            return
+        }
+        let union = NSScreen.screens.reduce(NSRect.null) { $0.union($1.frame) }
+        if panel.frame != union { panel.setFrame(union, display: false) }
+        if !panel.isVisible { panel.orderFrontRegardless() }
+        let newLine = line.map { (local($0.0), local($0.1)) }
+        let newGhost = ghost.map { r -> CGRect in
+            let o = local(CGPoint(x: r.minX, y: r.maxY))
+            return CGRect(x: o.x, y: o.y, width: r.width, height: r.height)
+        }
+        func moved(_ a: CGPoint?, _ b: CGPoint?) -> Bool {
+            guard let a = a, let b = b else { return (a == nil) != (b == nil) }
+            return abs(a.x - b.x) > 0.5 || abs(a.y - b.y) > 0.5
+        }
+        let changed = moved(view.line?.0, newLine?.0) || moved(view.line?.1, newLine?.1) || view.ghost != newGhost ||
+            abs(view.ghostAlpha - ghostAlpha) > 0.03
+        guard changed else { return }
+        view.line = newLine
+        view.ghost = newGhost
+        view.ghostAlpha = ghostAlpha
+        view.needsDisplay = true
+    }
+}
+
+final class GuideView: NSView {
+    var line: (CGPoint, CGPoint)?
+    var ghost: CGRect?
+    var ghostAlpha: CGFloat = 0
+
+    override func draw(_ dirtyRect: NSRect) {
+        if let (a, b) = line {
+            let path = NSBezierPath()
+            path.move(to: a)
+            path.line(to: b)
+            path.lineCapStyle = .round
+            path.lineWidth = 3.5
+            NSColor.black.withAlphaComponent(0.4).setStroke()
+            path.stroke()
+            path.lineWidth = 1.5
+            outlineColor.withAlphaComponent(0.85).setStroke()
+            path.stroke()
+        }
+        if let g = ghost {
+            let path = NSBezierPath(roundedRect: g.insetBy(dx: -2, dy: -2), xRadius: 5, yRadius: 5)
+            path.lineWidth = 1.5
+            path.setLineDash([4, 3], count: 2, phase: 0)
+            outlineColor.withAlphaComponent(ghostAlpha).setStroke()
+            path.stroke()
+        }
+    }
+}
+
 // MARK: - State
 
 final class Snap {
     let outline = Outline()
+    let guide = Guide()
     var touching = false
+    var touchedAt: TimeInterval = 0
     var activeUntil = Date.distantPast
     var target: Target?
-    var scanning = false
+    var history = [(t: TimeInterval, target: Target?)]()   // each change of target, for the click and the lift
+    var motion = Motion()
+    var pool: Pool?
+    var fetching = false
+    var aimed: Target?          // the target a fast move ran ahead to
+    var lastFast: TimeInterval = 0
+    var mode = "slow"
     let queue = DispatchQueue(label: "org.syndactyl.snap.scan", qos: .userInteractive)
     var scans = 0, scanMsTotal = 0.0, scanMsWorst = 0.0
 
     var active: Bool { settings.enabled && trustedNow && (touching || Date() < activeUntil) }
+    func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     /// The pointer, global top-left origin.
     func pointer() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
 
     func padDown() {
         touching = true
+        touchedAt = now()
         snap.queue.async { indexDirty = true; Recognizer.shared.results.removeAll() }
-        tick()
     }
 
     func padUp() {
         touching = false
         activeUntil = Date().addingTimeInterval(settings.linger)
+        // A lift moves the thumb: keep the target from just before it.
+        let before = targetAt(now() - 0.05)
+        if !sameTarget(before, target) {
+            if aimed != nil { aimed = before }
+            set(before)
+        }
     }
 
-    /// Ten times a second while active: rescan and redraw.
-    func tick() {
-        guard active else {
-            if target != nil { target = nil }
-            outline.hide()
-            return
-        }
-        guard !scanning else { return }
-        scanning = true
-        let p = pointer(), reach = settings.reach
-        queue.async {
-            let t0 = DispatchTime.now()
-            let r = indexScan(at: p, reach: reach)
-            let ms = Double(DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1e6
-            DispatchQueue.main.async {
-                self.scanning = false
-                self.scans += 1
-                self.scanMsTotal += ms
-                self.scanMsWorst = max(self.scanMsWorst, ms)
-                switch r {
-                case .targets(let list):
-                    self.choose(from: list, at: p)
-                    if let t = self.target, self.touching { self.outline.show(t.frame) }
-                case .exact, .none:
-                    self.target = nil
-                    self.challenger = nil
-                    self.outline.hide(fade: 0.1)
-                }
-                if settings.log {
-                    let what: String
-                    switch r {
-                    case .targets(let list):
-                        let t = self.target!
-                        what = "\(t.role) \"\(t.label)\" \(Int(t.frame.minX)),\(Int(t.frame.minY)) " +
-                            "\(Int(t.frame.width))x\(Int(t.frame.height)) of \(list.count)"
-                    case .exact: what = "exact"
-                    case .none: what = "none"
-                    }
-                    say(String(format: "scan %.1f ms at %d,%d: %@", ms, Int(p.x), Int(p.y), what))
-                }
-                if !self.touching, Date() >= self.activeUntil { self.outline.hide() }
+    func targetAt(_ t: TimeInterval) -> Target? {
+        history.last(where: { $0.t <= t })?.target ?? nil
+    }
+
+    /// What a click now should hit: a press moves the thumb, so the target from 100 ms before.
+    func clickTarget() -> Target? {
+        let t = now()
+        guard t - touchedAt > 0.1 || !touching else { return target }
+        return history.contains(where: { $0.t <= t - 0.1 }) ? targetAt(t - 0.1) : target
+    }
+
+    func set(_ t: Target?) {
+        if sameTarget(t, target) || (t == nil && target == nil) { target = t; return }
+        target = t
+        challenger = nil
+        history.append((now(), t))
+        let cut = now() - 2
+        history.removeAll { $0.t < cut && history.count > 2 }
+        if settings.log {
+            if let t = t {
+                say("\(mode): \(t.role) \"\(t.label)\" \(Int(t.frame.minX)),\(Int(t.frame.minY)) " +
+                    "\(Int(t.frame.width))x\(Int(t.frame.height))")
+            } else {
+                say("\(mode): none")
             }
         }
+    }
+
+    /// Sixty times a second: sample the pointer, choose, draw; fetch fresh targets in the background.
+    func frame() {
+        let p = pointer(), t = now()
+        motion.update(p, t)
+        guard active else {
+            if target != nil { set(nil) }
+            aimed = nil
+            outline.hide()
+            guide.update(line: nil, ghost: nil, ghostAlpha: 0)
+            return
+        }
+        let radius = max(settings.reach, settings.ahead + 60) + 10
+        if !fetching, pool.map({ t - $0.when > 0.05 || hypot($0.at.x - p.x, $0.at.y - p.y) > 20 }) ?? true {
+            fetching = true
+            queue.async {
+                let t0 = DispatchTime.now()
+                let fresh = indexPool(at: p, radius: radius)
+                let ms = Double(DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1e6
+                DispatchQueue.main.async {
+                    self.fetching = false
+                    self.pool = fresh
+                    self.scans += 1
+                    self.scanMsTotal += ms
+                    self.scanMsWorst = max(self.scanMsWorst, ms)
+                }
+            }
+        }
+        guard let pool = pool else { return }
+        var ghost: (CGRect, CGFloat)?
+        if settings.ahead > 0, let d = motion.direction, let g = chooseFast(pool.targets, p, d) {
+            ghost = g.ghost
+            lastFast = t
+        } else {
+            chooseSlow(pool, p, t)
+        }
+        if let tg = target, touching {
+            outline.show(tg.frame)
+            let np = nearestPoint(tg.frame, p)
+            let line = settings.line && hypot(np.x - p.x, np.y - p.y) > 8 ? (p, np) : nil
+            let gh = settings.ghost ? ghost : nil
+            guide.update(line: line, ghost: gh?.0, ghostAlpha: gh?.1 ?? 0)
+        } else {
+            guide.update(line: nil, ghost: nil, ghostAlpha: 0)
+            if target == nil { outline.hide(fade: 0.1) }
+        }
+        if !touching, Date() >= activeUntil { outline.hide() }
+    }
+
+    /// A fast, steady move: the highlight runs ahead along the direction, further the faster it goes, up to `ahead`.
+    /// Returns nil when nothing lies that way (the slow rule then runs), else the ghost on the next target and its
+    /// strength.
+    func chooseFast(_ targets: [Target], _ p: CGPoint, _ d: CGVector) -> (ghost: (CGRect, CGFloat)?, Void)? {
+        let aheadMax = settings.ahead
+        let ahead = min(motion.speed * 0.12, aheadMax)
+        let q = CGPoint(x: p.x + d.dx * ahead, y: p.y + d.dy * ahead)
+        let cands = dedupe(targets, at: q)
+        // How far off the line of motion a target may be: 24 pt, or half the current target's size across the motion.
+        let across = target.map { abs(d.dx) >= abs(d.dy) ? $0.frame.height / 2 : $0.frame.width / 2 } ?? 0
+        let lateralMax = max(24, across)
+        func measure(_ t: Target, limit: CGFloat) -> (score: CGFloat, fwd: CGFloat)? {
+            guard distance(p, t.frame) <= limit else { return nil }
+            if t.frame.contains(p) && !t.frame.contains(q) { return nil }   // the one being left behind
+            let np = nearestPoint(t.frame, q)
+            let vx = np.x - p.x, vy = np.y - p.y
+            let fwd = vx * d.dx + vy * d.dy
+            let lat = abs(vx * d.dy - vy * d.dx)
+            guard fwd > 0 || t.frame.contains(q), lat <= lateralMax else { return nil }
+            return (hypot(q.x - np.x, q.y - np.y) + 3 * lat, fwd)
+        }
+        var best: (Target, CGFloat, CGFloat)?
+        var current: CGFloat?
+        for t in cands {
+            guard let m = measure(t, limit: aheadMax) else { continue }
+            if sameTarget(t, target) { current = m.score }
+            if best == nil || m.score < best!.1 { best = (t, m.score, m.fwd) }
+        }
+        guard let b = best else { return nil }
+        mode = "fast"
+        // Steadiness: switch only to a target scoring 20% better than the current one.
+        if let c = current, !sameTarget(b.0, target), b.1 > 0.8 * c {
+            // keep the current target
+        } else {
+            set(b.0)
+        }
+        aimed = target
+        // The ghost: the best target beyond the chosen one, stronger as the lookahead nears it.
+        var next: (Target, CGFloat)?
+        let chosenFwd = target.flatMap { t in cands.first { sameTarget($0, t) } }.flatMap { measure($0, limit: aheadMax) }?.fwd ?? b.2
+        for t in cands where !sameTarget(t, target) {
+            guard let m = measure(t, limit: aheadMax + 80), m.fwd > chosenFwd + 4 else { continue }
+            if next == nil || m.score < next!.1 { next = (t, m.score) }
+        }
+        let ghost = next.map { n -> (CGRect, CGFloat) in
+            let gap = distance(q, n.0.frame)
+            return (n.0.frame, 0.15 + 0.45 * max(0, min(1, 1 - gap / 80)))
+        }
+        return (ghost, ())
+    }
+
+    /// A slow move or none: keep a run-ahead highlight (until `settle`, or until the pointer moves into another
+    /// target), else the nearest target within reach, as before.
+    func chooseSlow(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) {
+        mode = "slow"
+        let kept = dedupe(pool.targets, at: p)
+        if let a = aimed, kept.contains(where: { sameTarget($0, a) }), distance(p, a.frame) <= max(settings.ahead, settings.reach),
+           settings.settle == 0 || t - lastFast < settings.settle,
+           !kept.contains(where: { $0.frame.contains(p) && !sameTarget($0, a) }) {
+            if !sameTarget(target, a) { set(a) }
+            return
+        }
+        aimed = nil
+        let near = kept.filter { distance(p, $0.frame) <= settings.reach }.map { ($0, score($0, p)) }.sorted { $0.1 < $1.1 }
+        if near.isEmpty || (pool.exactAtPointer && !near.contains(where: { $0.0.frame.contains(p) })) {
+            set(nil)
+            return
+        }
+        choose(from: near, at: p)
     }
 
     /// Steadiness (no hint app has this; a tracking pointer needs it): keep the current target while the pointer is on
     /// or near it and it is still a candidate; switch to a better one only when it wins by a margin on two scans in a
     /// row; switch at once when the current one is gone.
     var challenger: Target?
-    let keepNear: CGFloat = 6, margin: CGFloat = 8
+    let keepNear: CGFloat = 6
 
     func choose(from list: [(Target, CGFloat)], at p: CGPoint) {
         let best = list[0]
         // The pointer inside a target wins outright (the smallest such, after the nesting rules).
         if let inside = list.filter({ $0.0.frame.contains(p) }).min(by: { $0.0.frame.width * $0.0.frame.height < $1.0.frame.width * $1.0.frame.height }) {
-            target = inside.0
-            challenger = nil
+            set(inside.0)
             return
         }
         guard let cur = target, let mine = list.first(where: { sameTarget($0.0, cur) }) else {
-            target = best.0
-            challenger = nil
+            set(best.0)
             return
         }
         // Steadiness scaled to the current target's size: a small icon yields at once, a big row holds a little.
@@ -438,8 +700,7 @@ final class Snap {
             return
         }
         if sameTarget(challenger, best.0) {
-            target = best.0
-            challenger = nil
+            set(best.0)
         } else {
             challenger = best.0
         }
@@ -447,7 +708,7 @@ final class Snap {
 
     func report() {
         guard scans > 0 else { return }
-        say(String(format: "scans %d, mean %.1f ms, worst %.1f ms", scans, scanMsTotal / Double(scans), scanMsWorst))
+        say(String(format: "fetches %d, mean %.1f ms, worst %.1f ms", scans, scanMsTotal / Double(scans), scanMsWorst))
         scans = 0; scanMsTotal = 0; scanMsWorst = 0
     }
 }
@@ -492,7 +753,7 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
     case .leftMouseDown, .rightMouseDown:
         // A click while the remote is in use, with a target the pointer is not already on: hold the button-down
         // briefly. The remote's click sends its button-up straight after; a drag does not (it moves first).
-        guard snap.active, held == nil, let t = snap.target, !t.frame.contains(e.location) else { return e }
+        guard snap.active, held == nil, let t = snap.clickTarget(), !t.frame.contains(e.location) else { return e }
         let at = CGPoint(x: t.frame.midX, y: t.frame.midY)
         let item = DispatchWorkItem { releaseHeld(redirect: false) }
         held = (e.copy()!, type, at, item)
@@ -565,7 +826,7 @@ DistributedNotificationCenter.default().addObserver(forName: Notification.Name("
     }
 }
 
-Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in snap.tick() }
+Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { _ in snap.frame() }
 Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
     settings = Settings.read()
     Inventory.check(UserDefaults.standard.string(forKey: "inventory"))
