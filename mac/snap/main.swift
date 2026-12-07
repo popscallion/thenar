@@ -554,5 +554,9 @@ Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
     Inventory.check(UserDefaults.standard.string(forKey: "inventory"))
 }
 Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in snap.report() }
+let iconQueue = DispatchQueue(label: "org.syndactyl.snap.icons", qos: .utility)
+Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { _ in
+    if trustedNow { iconQueue.async { refreshMenuIcons() } }
+}
 
 app.run()

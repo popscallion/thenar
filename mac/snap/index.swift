@@ -40,6 +40,23 @@ final class Index {
 }
 
 var indexes = [String: Index]()   // used on the scan queue only
+var menuIcons = [Target]()         // every app's menu bar icons, refreshed in the background
+
+/// Read every app's menu bar icons (slow: one call per app), off the scan's path.
+func refreshMenuIcons() {
+    var found = [Target]()
+    var nodes = 0
+    let deadline = Date().addingTimeInterval(3)
+    let screen = NSScreen.screens.reduce(CGRect.null) { $0.union(CGRect(x: $1.frame.minX, y: 0, width: $1.frame.width, height: 60)) }
+    for ra in NSWorkspace.shared.runningApplications {
+        let app = AXUIElementCreateApplication(ra.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        if let extras = attr(app, "AXExtrasMenuBar") {
+            collect(extras as! AXUIElement, clip: screen, into: &found, nodes: &nodes, deadline: deadline)
+        }
+    }
+    snap.queue.async { menuIcons = found }
+}
 var manualAccessibilitySet = Set<pid_t>()
 var indexDirty = false            // set on a click or a new touch: rebuild before the next use
 let indexMaxAge: TimeInterval = 1.0
@@ -73,6 +90,7 @@ func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Target], node
                 found.append(t)
             }
         }
+        if role == "AXMenu" && f == nil { continue }   // a closed menu: its items are not on screen
         if depth < 40, !clipHere.isNull {
             for k in (attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? []).reversed() {
                 stack.append((k, clipHere, depth + 1))
@@ -91,44 +109,55 @@ func indexAt(_ p: CGPoint) -> Index? {
     }
     let onScreen = screens.reduce(CGRect.null) { $0.union($1) }
     let system = w.layer == 20 || w.layer == 24 || w.layer == 25   // the Dock, the menu bar, its icons (open menus, at 101, belong to their app)
-    let key = system ? "system \(w.layer)" : "\(w.pid) \(Int(w.frame.minX)),\(Int(w.frame.minY)) \(Int(w.frame.width))x\(Int(w.frame.height))"
-    if let ix = indexes[key], !indexDirty, Date().timeIntervalSince(ix.built) < (system ? 3 : indexMaxAge) { return ix }
+    let front = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+    let key = system ? (w.layer == 20 ? "dock" : "menu bar \(front)") : "\(w.pid) \(Int(w.frame.minX)),\(Int(w.frame.minY)) \(Int(w.frame.width))x\(Int(w.frame.height))"
+    if let ix = indexes[key], !indexDirty, Date().timeIntervalSince(ix.built) < (system ? 2 : indexMaxAge) { return ix }
     indexDirty = false
 
     let t0 = Date()
     var found = [Target]()
     var nodes = 0
     let deadline = t0.addingTimeInterval(0.4)
-    if system {
-        if w.layer == 20 {   // the Dock
-            if let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first {
-                let app = AXUIElementCreateApplication(dock.processIdentifier)
-                AXUIElementSetMessagingTimeout(app, 0.1)
-                collect(app, clip: onScreen, into: &found, nodes: &nodes, deadline: deadline)
-            }
-        } else {             // the menu bar: the frontmost app's menus, every app's icons
-            for ra in NSWorkspace.shared.runningApplications {
-                let app = AXUIElementCreateApplication(ra.processIdentifier)
-                AXUIElementSetMessagingTimeout(app, 0.05)
-                if ra.isActive, let bar = attr(app, kAXMenuBarAttribute) {
-                    collect(bar as! AXUIElement, clip: onScreen, into: &found, nodes: &nodes, deadline: deadline)
-                }
-                if let extras = attr(app, "AXExtrasMenuBar") {
-                    collect(extras as! AXUIElement, clip: onScreen, into: &found, nodes: &nodes, deadline: deadline)
-                }
+    if system && w.layer != 20 {
+        // The menu bar: the frontmost app's menus (closed menus skipped, so this is small), plus every app's icons from
+        // a list kept up to date in the background (reading every app here took 1.8 s and froze the scan).
+        if let front = NSWorkspace.shared.frontmostApplication {
+            let app = AXUIElementCreateApplication(front.processIdentifier)
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            if let bar = attr(app, kAXMenuBarAttribute) {
+                collect(bar as! AXUIElement, clip: onScreen, into: &found, nodes: &nodes, deadline: deadline)
             }
         }
+        found += menuIcons
+    } else if system {   // the Dock
+        if let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first {
+            let app = AXUIElementCreateApplication(dock.processIdentifier)
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            collect(app, clip: onScreen, into: &found, nodes: &nodes, deadline: deadline)
+        }
     } else {
+        // Start from what is under the pointer: the open menu, sheet or window it is in, read alone.
         let app = AXUIElementCreateApplication(w.pid)
         AXUIElementSetMessagingTimeout(app, 0.1)
         askForAccessibility(w.pid, app)
-        // The app's window matching this one's frame; else the whole app (menus and panels at other layers).
-        let axWins = attr(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-        let match = axWins.first { aw in
-            guard let f = frameOf(aw) else { return false }
-            return abs(f.minX - w.frame.minX) < 3 && abs(f.minY - w.frame.minY) < 3 && abs(f.width - w.frame.width) < 3
+        var root: AXUIElement = app
+        var hit: AXUIElement?
+        if AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &hit) == .success, var cur = hit {
+            for _ in 0..<60 {
+                let role = attr(cur, kAXRoleAttribute) as? String ?? ""
+                if role == "AXMenu" || role == "AXWindow" || role == "AXSheet" || role == "AXPopover" { root = cur; break }
+                guard let parent = attr(cur, kAXParentAttribute) else { break }
+                cur = parent as! AXUIElement
+            }
         }
-        collect(match ?? app, clip: w.frame.intersection(onScreen), into: &found, nodes: &nodes, deadline: deadline)
+        if CFEqual(root, app) {   // no hit: the app's window matching this one's frame
+            let axWins = attr(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+            if let m = axWins.first(where: { aw in
+                guard let f = frameOf(aw) else { return false }
+                return abs(f.minX - w.frame.minX) < 3 && abs(f.minY - w.frame.minY) < 3 && abs(f.width - w.frame.width) < 3
+            }) { root = m }
+        }
+        collect(root, clip: w.frame.intersection(onScreen), into: &found, nodes: &nodes, deadline: deadline)
     }
     // Visible only where this window (or, for the system, nothing ordinary) is topmost.
     if !system {
@@ -155,7 +184,7 @@ func dedupe(_ found: [Target], at p: CGPoint) -> [Target] {
     for (i, t) in found.enumerated() {
         for (j, o) in found.enumerated() where i != j && inside(t, o) {
             switch (t.kind, o.kind) {
-            case (.generic, _), (.row, .row), (.control, .control): drop.insert(i)
+            case (.generic, _), (.row, .row): drop.insert(i)
             case (.control, _): if distance(p, t.frame) > innerControlReach { drop.insert(i) } else { drop.insert(j) }
             default: break
             }
