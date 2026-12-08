@@ -370,6 +370,7 @@ static void handle(const struct frame *f)
 		if (out && out->touch_start) {
 			out->touch_start();
 		}
+		keymap_touch();
 		touch_px = touch_scroll = touch_circle = 0;
 		touch_drag = false;
 		frames = 0;

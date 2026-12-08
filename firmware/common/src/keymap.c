@@ -41,12 +41,12 @@
 #define PLAY_TAP_MS   300   /* Play/Pause released sooner, with nothing else pressed, is Return */
 #define REPEAT_CAP_MS 10000 /* a held button stops repeating */
 #define SWITCHER_CAP  10000 /* a switcher lets go of its modifier */
-#define HELD_IDLE_MS  750   /* tab switching lets go of Control this long after the last press */
 #define POCKET_MS     (30 * 60 * 1000)
 #define TICK_MS       10
 #define DRAG_CAP_MS   30000 /* a drag lets go of the button */
 
 #define CENTRE 3 /* REMOTE_CENTRE's bit */
+#define POWER  4 /* REMOTE_POWER's bit */
 
 /* The buttons' names in the usage log, by bit. */
 static const char *const names[] = {"tv", "vol+", "vol-", "centre", "power", "siri", "back", "mute", "play",
@@ -137,15 +137,17 @@ static atomic_t raw;
 static bool play_down, play_used;
 static int64_t play_at;
 /* A switcher holds one modifier between presses: Command for the app switcher (while the layer is held), Control for
- * tab switching (until HELD_IDLE_MS after the last press, so an app with a recent-first list shows it and the release
- * picks).
+ * tab switching (until a pick: a Play/Pause or centre press picks and does nothing else, Power cancels with Escape, a
+ * touch on the touchpad or any other button picks; so an app with a recent-first list shows it for as long as needed).
  */
 static uint8_t held;
-static int64_t held_at, held_last;
+static int64_t held_at;
 static bool pocket;
 static atomic_t reset_pending;
 /* A drag: the centre click held while the finger moves (asked by the touchpad, keymap_drag_request). */
 static atomic_t drag_pending, dragging;
+/* A touch landed on the touchpad (keymap_touch): tab switching picks. */
+static atomic_t touch_pending;
 static int64_t drag_at;
 
 K_MSGQ_DEFINE(keymap_events, sizeof(struct event), 32, 4);
@@ -233,7 +235,6 @@ static void fire(const struct action *a, const char *why)
 			/* Within a switcher its modifier stays down: Tab or Shift+Tab, then back to the modifier alone. */
 			out->keys(a->mods, a->key);
 			out->keys(held, 0);
-			held_last = k_uptime_get();
 		} else {
 			tap_keys(a->mods, a->key);
 		}
@@ -319,7 +320,19 @@ static void press(int i, int64_t t)
 	if (held == M_GUI && m->kind != K_SWITCHER) {
 		return; /* Command is down: only walking through apps */
 	}
-	if (held == M_CTRL && m->kind != K_HELD_TAB) {
+	if (held == M_CTRL && m->kind != K_HELD_TAB && !layer) {
+		if (i == CENTRE || i == POWER) {
+			if (i == POWER) {
+				out->keys(M_CTRL, U_ESC); /* cancel: Escape while Control is still down */
+				out->keys(M_CTRL, 0);
+				note("switcher: cancelled");
+			} else {
+				note("switcher: picked (centre)");
+			}
+			end_switcher();
+			used(i, false, "switcher");
+			return; /* neither its tap nor its hold: the press only picks or cancels */
+		}
 		end_switcher(); /* any other button lets go of Control first: never Ctrl+arrow (it switches desktops) */
 	}
 	if (play_down) {
@@ -378,7 +391,9 @@ static void play_change(bool down, int64_t t)
 		/* Pressed while something else is held: a chord, never a Return. */
 		play_used = (prev & ~REMOTE_PLAY) != 0;
 		if (held == M_CTRL) {
-			end_switcher(); /* another button: tab switching ends */
+			end_switcher(); /* tab switching picks */
+			play_used = true; /* its release is not a Return in the tab just picked */
+			note("switcher: picked (Play/Pause)");
 		}
 		return;
 	}
@@ -475,16 +490,6 @@ static void tick(struct k_work *work)
 			}
 		}
 	}
-	if (held == M_CTRL && t - held_last >= HELD_IDLE_MS) {
-		bool pressing = false;
-
-		for (int i = 0; i < BUTTONS; i++) {
-			pressing |= bs[i].down && map[i][bs[i].layer ? 1 : 0].kind == K_HELD_TAB;
-		}
-		if (!pressing) {
-			end_switcher(); /* tab switching: the release picks */
-		}
-	}
 	if (held && t - held_at >= SWITCHER_CAP) {
 		end_switcher();
 	}
@@ -509,6 +514,10 @@ static void process(struct k_work *work)
 	}
 	while (k_msgq_get(&keymap_events, &e, K_NO_WAIT) == 0) {
 		handle(e.buttons, e.at);
+	}
+	if (atomic_clear(&touch_pending) && held == M_CTRL) {
+		note("switcher: picked (touch)");
+		end_switcher();
 	}
 	if (atomic_clear(&drag_pending)) {
 		start_drag(); /* after the reports queued before it: a release already in the queue wins */
@@ -541,6 +550,12 @@ void keymap_buttons(uint16_t buttons)
 void keymap_reset(void)
 {
 	atomic_set(&reset_pending, 1);
+	k_work_submit(&process_work);
+}
+
+void keymap_touch(void)
+{
+	atomic_set(&touch_pending, 1);
 	k_work_submit(&process_work);
 }
 
