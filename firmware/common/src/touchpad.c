@@ -53,7 +53,7 @@ static const struct touchpad_output *out;
 /* Tuning (see touchpad.h). */
 static int step = 55;
 static int angle = 350;
-static int edge = 260;        /* circle 1: a touch landing farther out than this may be an edge scroll */
+static int edge = 235;        /* circle 1: a touch landing farther out than this may be an edge scroll */
 static int cx = -354, cy = -412; /* the centre of the circle L traced round the rim (touch test) */
 static bool invert;
 static bool off;
@@ -78,7 +78,7 @@ static int gmin = 35, gmax = 240;  /* curve 1: pixels a pad unit, in hundredths,
 static int v0 = 300, v1 = 4000;    /* curve 1: pad units a second where the gain starts and stops rising */
 static int gain = 100, accel = 0; /* curve 0: pixels a pad unit, in hundredths; and its rise */
 static int lift = 1;          /* 1: freeze while the touch byte falls (the finger lifting) */
-static int turn = 350;        /* edge scroll starts after this much turn round the centre, milliradians */
+static int turn = 300;        /* edge scroll starts after this much turn round the centre, milliradians */
 static bool trace;
 
 /* One touch. */
@@ -236,7 +236,8 @@ static void pointer(float dx, float dy, float speed)
 }
 
 /* A touch that landed on the rim: hold its movement back until it is clearly going round (an edge scroll) or not (the
- * pointer, given everything held back). Biased against scrolling by mistake: it must turn "turn" milliradians, with its
+ * pointer, given everything held back). Biased against scrolling by mistake, less so since 2026-12-08 (a right thumb lands
+ * and slides differently): it must turn "turn" milliradians, with its
  * travel round the centre more than twice its travel toward or away from it, without coming in from the rim.
  */
 static void rim_decide(float dx, float dy, float x, float y)
@@ -255,7 +256,7 @@ static void rim_decide(float dx, float dy, float x, float y)
 	rim_tan += absf(around);
 	rim_rad += absf(along);
 	rim_angle += (int)(around * 1000 / (r > 1 ? r : 1));
-	if (r < edge - 40 || (rim_rad > rim_tan && rim_tan + rim_rad > 15)) {
+	if (r < edge - 60 || (rim_rad > 1.5f * rim_tan && rim_tan + rim_rad > 15)) {
 		mode = POINTING;
 		tracef("rim: pointer");
 		pointer(rim_dx, rim_dy, 0);
