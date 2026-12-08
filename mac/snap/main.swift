@@ -567,6 +567,7 @@ final class Snap {
     // with Play/Pause held (precision), the pointer moves freely and vp follows it.
     var vp: CGPoint?
     var precision = false
+    var fedTotal: CGFloat = 0     // movement received this touch (|dx| + |dy|), for comparing with the receiver's count
     var placed: CGPoint?
     var lastScroll: TimeInterval = 0
     var scrollQuietUntil: TimeInterval = 0
@@ -614,6 +615,20 @@ final class Snap {
     }
 
     /// The page scrolled under the pointer: every frame read before is stale (the text read off the screen too).
+    /// After a click: what was clicked may close or move (a dialog's button, a menu item), so nothing is outlined for
+    /// 250 ms and the screen is read afresh.
+    func clicked() {
+        scrollQuietUntil = max(scrollQuietUntil, now() + 0.25)
+        if target != nil { set(nil) }
+        aimed = nil
+        run = nil
+        restAnchor = nil
+        outline.hide(fade: 0.05)
+        guide.update(line: nil, ghost: nil, ghostAlpha: 0)
+        pool = nil
+        queue.async { indexDirty = true; shownCache.removeAll() }
+    }
+
     func scrolled() {
         let t = now()
         // While the page moves nothing is outlined (an outline would stay where its target was); 300 ms after the last
@@ -662,7 +677,8 @@ final class Snap {
     }
 
     func lift(at: TimeInterval) {
-        if settings.log { say("pad up") }
+        if settings.log { say(String(format: "pad up (movement received %.0f)", fedTotal)) }
+        fedTotal = 0
         touching = false
         let walking = run != nil
         run = nil
@@ -685,6 +701,7 @@ final class Snap {
     }
 
     func feed(_ dx: CGFloat, _ dy: CGFloat) {
+        fedTotal += abs(dx) + abs(dy)
         var v = vp ?? pointer()
         v.x += dx * settings.focusGain
         v.y += dy * settings.focusGain
@@ -1123,11 +1140,15 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(settings.holdMs), execute: item)
         return nil
     case .leftMouseUp, .rightMouseUp:
-        guard let h = held, (type == .leftMouseUp) == (h.type == .leftMouseDown) else { return e }
+        guard let h = held, (type == .leftMouseUp) == (h.type == .leftMouseDown) else {
+            if snap.active { DispatchQueue.main.async { snap.clicked() } }
+            return e
+        }
         let at = h.at
         releaseHeld(redirect: true)
         e.location = at
         if settings.log { say("click moved to \(Int(at.x)),\(Int(at.y))") }
+        DispatchQueue.main.async { snap.clicked() }
         snap.queue.async { indexDirty = true; Recognizer.shared.results.removeAll() }
         DispatchQueue.main.async { moveCursor(to: at) }
         return e

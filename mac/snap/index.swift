@@ -99,7 +99,14 @@ func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Target], node
         if let f = f, role == "AXScrollArea" || role == "AXWindow" || role == "AXMenu" { clipHere = c.intersection(f) }
         if let f = f, !clipHere.isNull {
             if role == "AXScrollArea", clipHere.width > 40, clipHere.height > 40 { areas.append(clipHere) }
-            if role == "AXSheet" { sheets.append(c.intersection(f)) }
+            // A modal: a native sheet, or a dialog in web content (role=dialog / alertdialog, the same in WebKit and
+            // Chromium): only what is in it counts.
+            if role == "AXSheet" {
+                sheets.append(c.intersection(f))
+            } else if role == "AXGroup", let sub = attr(e, kAXSubroleAttribute) as? String,
+                      sub == "AXApplicationDialog" || sub == "AXApplicationAlertDialog", f.width > 40, f.height > 40 {
+                sheets.append(c.intersection(f))
+            }
         }
         if let f = f, !clipHere.isNull, !stopRoles.contains(role) || role == "AXMenuBar" {
             // In a web page every element has AXPress (Chromium, Electron), so a generic one there says nothing: only
@@ -191,6 +198,7 @@ func indexAt(_ p: CGPoint, maxAge: TimeInterval = indexMaxAge, wins given: [WinI
     }
     let ms = Date().timeIntervalSince(t0) * 1000
     // A modal sheet: only what is inside it counts.
+    if !sheets.isEmpty, settings.log { say("modal in \(w.owner): \(sheets.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" })") }
     if !sheets.isEmpty { found = found.filter { t in sheets.contains { $0.contains(CGPoint(x: t.frame.midX, y: t.frame.midY)) } } }
     let ix = Index(key: key, pid: w.pid, targets: found, ms: ms, nodes: nodes, window: w.frame.intersection(onScreen),
                    areas: areas, sheets: sheets)
