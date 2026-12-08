@@ -203,7 +203,12 @@ func indexAt(_ p: CGPoint, maxAge: TimeInterval = indexMaxAge, wins given: [WinI
 }
 
 var coveredSaid = Set<String>()     // scan queue only: covered targets already logged
-var shownCache = [String: Bool]()   // scan queue only: whether each target is what the app finds at its centre
+var shownCache = [String: (shown: Bool, at: Date)]()   // scan queue only: whether each target is on top at its centre,
+// and when that was asked (an answer lasts 1 s: a toast or dialog can appear without a click, touch or scroll)
+func shown(_ t: Target) -> Bool? {
+    guard let e = shownCache[shownKey(t)], Date().timeIntervalSince(e.at) < 1 else { return nil }
+    return e.shown
+}
 func shownKey(_ t: Target) -> String {
     "\(t.role) \(Int(t.frame.minX)),\(Int(t.frame.minY)) \(Int(t.frame.width))x\(Int(t.frame.height))"
 }
@@ -307,15 +312,15 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
         if !system {
             let until = Date().addingTimeInterval(x === ix ? 0.04 : 0.01)
             for t in mine.sorted(by: { distance(p, $0.frame) < distance(p, $1.frame) })
-            where t.role != "text" && shownCache[shownKey(t)] == nil {
+            where t.role != "text" && shown(t) == nil {
                 if Date() > until { break }
                 let v = shownAt(t, pid: x.pid) ?? true
-                shownCache[shownKey(t)] = v
+                shownCache[shownKey(t)] = (v, Date())
                 if !v, settings.log, coveredSaid.insert(shownKey(t)).inserted { say("covered: \(t.role) \"\(t.label)\" \(shownKey(t))") }
             }
             // Only targets seen to be on top count: one not yet checked (the budget ran out) waits for the next fetch,
             // so nothing under a dialog, a toast or a panel is outlined in the meantime.
-            mine = mine.filter { $0.role == "text" || shownCache[shownKey($0)] == true }
+            mine = mine.filter { $0.role == "text" || shown($0) == true }
         }
         near += mine
     }
