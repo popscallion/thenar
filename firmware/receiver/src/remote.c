@@ -404,6 +404,12 @@ static void map_use(const char *what)
 	LOG_INF("USE %s", what);
 }
 
+/* For the computer's helper (mac/snap): Play/Pause held means the touchpad points freely. */
+static void map_layer_changed(bool down)
+{
+	LOG_INF("layer %s", down ? "down" : "up");
+}
+
 static const struct keymap_output map_output = {
 	.keys = hid_keys,
 	.mouse = hid_mouse,
@@ -412,6 +418,7 @@ static const struct keymap_output map_output = {
 	.note = map_note,
 	.pocket_changed = map_pocket_changed,
 	.use = map_use,
+	.layer_changed = map_layer_changed,
 };
 
 static int pad_move(int8_t dx, int8_t dy)

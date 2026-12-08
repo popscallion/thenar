@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * The Siri Remote's touch surface as a pointer and a scroll wheel. One finger moves the pointer; with Play/Pause held
- * (the layer) the same finger scrolls, up and down and sideways; with "circle" on, a touch that lands near the edge
+ * (the layer) it still does, and the computer's snapping stands aside (precision); with "circle" on, a touch that lands near the edge
  * scrolls by going round it (clockwise is down). A finger hovering near the pad is not a touch. Two fingers do
  * nothing of their own: only the first finger counts. The pointer freezes while any button is down and briefly after
  * (a click presses through the glass and moves the reading), except in a drag (the centre click held while the finger

@@ -50,6 +50,8 @@ struct Settings {
     var gain: CGFloat = 3
     var far: CGFloat = 800
     var always = true
+    var focus = true
+    var focusGain: CGFloat = 1
     var jump = true
 
     static func read() -> Settings {
@@ -68,6 +70,8 @@ struct Settings {
         if d.object(forKey: "walk") != nil { s.walk = d.bool(forKey: "walk") }
         if d.object(forKey: "step") != nil { s.step = CGFloat(max(4, min(200, d.double(forKey: "step")))) }
         if d.object(forKey: "gain") != nil { s.gain = CGFloat(max(0.5, min(20, d.double(forKey: "gain")))) }
+        if d.object(forKey: "focus") != nil { s.focus = d.bool(forKey: "focus") }
+        if d.object(forKey: "focusgain") != nil { s.focusGain = CGFloat(max(0.2, min(10, d.double(forKey: "focusgain")))) }
         if d.object(forKey: "always") != nil { s.always = d.bool(forKey: "always") }
         if d.object(forKey: "jump") != nil { s.jump = d.bool(forKey: "jump") }
         if d.object(forKey: "textflick") != nil { s.textFlick = CGFloat(max(100, min(5000, d.double(forKey: "textflick")))) }
@@ -191,6 +195,7 @@ func candidateCore(_ e: AXUIElement, role: String) -> Target? {
     }
     if let enabled = attr(e, kAXEnabledAttribute) as? Bool, !enabled { whyNot = "not enabled"; return nil }
     guard let f = frameOf(e) else { whyNot = "no frame"; return nil }
+    if f.width < 4 || f.height < 4 { whyNot = "too small"; return nil }   // a sliver (a spacer in the menu bar)
     switch kind {
     case .control: if f.width > 900 || f.height > 300 { whyNot = "too big"; return nil }
     case .row: if f.width > 1400 || f.height > 160 { whyNot = "too big"; return nil }
@@ -557,6 +562,12 @@ final class Snap {
     var aimed: Target?          // the target a fast move ran ahead to
     var run: Run?               // walking: the line of targets a fast move lined up
     var restAnchor: CGPoint?    // where a jump left the pointer: a nudge from here starts a walk
+    // Focus (focus 1): while the thumb is on the touchpad the remote's movement moves a point of its own (vp), not the
+    // pointer; the pointer is placed on the outlined target (on vp where nothing is outlined). Over editable text, and
+    // with Play/Pause held (precision), the pointer moves freely and vp follows it.
+    var vp: CGPoint?
+    var precision = false
+    var placed: CGPoint?
     var lastScroll: TimeInterval = 0
     var scrollQuietUntil: TimeInterval = 0
     var lastMoved: TimeInterval = 0
@@ -632,6 +643,8 @@ final class Snap {
         }
         if settings.log { say("pad down") }
         touching = true
+        vp = pointer()
+        placed = nil
         touchedAt = now()
         snap.queue.async { indexDirty = true; Recognizer.shared.results.removeAll() }
     }
@@ -664,10 +677,46 @@ final class Snap {
         if walking, settings.jump, let b = before, !b.frame.contains(pointer()) { jump(to: b, "lift") }
     }
 
+    /// Whether the remote's movement now moves focus (true) or the pointer (false).
+    func focusing() -> Bool {
+        guard settings.focus, settings.enabled, trustedNow, touching, !precision else { return false }
+        if run == nil, let pl = pool, pl.editableAtPointer, let f = pl.editableFrame, f.contains(vp ?? pointer()) { return false }
+        return true
+    }
+
+    func feed(_ dx: CGFloat, _ dy: CGFloat) {
+        var v = vp ?? pointer()
+        v.x += dx * settings.focusGain
+        v.y += dy * settings.focusGain
+        let screens = NSScreen.screens.reduce(CGRect.null) { r, s in
+            let h = NSScreen.screens.first?.frame.height ?? s.frame.height
+            return r.union(CGRect(x: s.frame.minX, y: h - s.frame.maxY, width: s.frame.width, height: s.frame.height))
+        }
+        v.x = min(max(v.x, screens.minX), screens.maxX - 1)
+        v.y = min(max(v.y, screens.minY), screens.maxY - 1)
+        vp = v
+    }
+
+    func layer(_ down: Bool) {
+        if settings.log { say("layer \(down ? "down: precision" : "up")") }
+        precision = down
+        run = nil
+        restAnchor = nil
+        if down {
+            set(nil)
+            outline.hide(fade: 0.05)
+            guide.update(line: nil, ghost: nil, ghostAlpha: 0)
+        } else {
+            vp = pointer()
+        }
+    }
+
     /// Move the pointer onto a target (its centre); the walk that led there ends, and the target stays outlined.
     func jump(to tg: Target, _ why: String) {
         let c = CGPoint(x: tg.frame.midX, y: tg.frame.midY)
         moveCursor(to: c)
+        placed = c
+        if vp != nil { vp = c }
         run = nil
         aimed = tg
         lastP = c
@@ -682,6 +731,7 @@ final class Snap {
     /// What a click now should hit: a press moves the thumb, so the target from 100 ms before.
     func clickTarget() -> Target? {
         let t = now()
+        if precision { return nil }
         if let pl = pool, pl.editableAtPointer, t - pl.when < 0.3 {
             let p = pointer()
             if hypot(pl.at.x - p.x, pl.at.y - p.y) < 30 { return nil }
@@ -710,7 +760,9 @@ final class Snap {
 
     /// Sixty times a second: sample the pointer, choose, draw; fetch fresh targets in the background.
     func frame() {
-        let p = pointer(), t = now()
+        let t = now()
+        if precision { return }   // Play/Pause held: the pointer is free, nothing outlined
+        let p = settings.focus && touching ? (vp ?? pointer()) : pointer()
         motion.update(p, t)
         guard active else {
             if target != nil { set(nil) }
@@ -747,6 +799,14 @@ final class Snap {
             lastFast = t
         } else {
             chooseSlow(pool, p, t)
+        }
+        // Focus: the pointer sits on the outlined target, or on vp where nothing is outlined.
+        if focusing() {
+            let want = target.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) } ?? p
+            if placed.map({ hypot($0.x - want.x, $0.y - want.y) > 1 }) ?? true {
+                moveCursor(to: want)
+                placed = want
+            }
         }
         // At rest after a walk: the pointer jumps onto the target, so what is under it is what is outlined.
         if hypot(p.x - lastP.x, p.y - lastP.y) > 0.5 { lastMoved = t }
@@ -1071,8 +1131,18 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
         snap.queue.async { indexDirty = true; Recognizer.shared.results.removeAll() }
         DispatchQueue.main.async { moveCursor(to: at) }
         return e
-    case .leftMouseDragged, .rightMouseDragged, .mouseMoved:
+    case .mouseMoved:
         if held != nil { releaseHeld(redirect: false) }
+        // Focus: the remote's movement moves focus, not the pointer (snap places the pointer itself).
+        if snap.focusing() {
+            snap.feed(CGFloat(e.getDoubleValueField(.mouseEventDeltaX)), CGFloat(e.getDoubleValueField(.mouseEventDeltaY)))
+            return nil
+        }
+        if snap.touching { snap.vp = e.location }
+        return e
+    case .leftMouseDragged, .rightMouseDragged:
+        if held != nil { releaseHeld(redirect: false) }
+        if snap.touching { snap.vp = e.location }
         return e
     case .scrollWheel:
         guard snap.active else { return e }
@@ -1092,7 +1162,7 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
 
 func startTap() -> Bool {
     let mask: CGEventMask = [CGEventType.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
-                             .leftMouseDragged, .rightMouseDragged, .scrollWheel]
+                             .leftMouseDragged, .rightMouseDragged, .mouseMoved, .scrollWheel]
         .reduce(0) { $0 | (1 << CGEventMask($1.rawValue)) } | (1 << 29)
     guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                        eventsOfInterest: mask,
@@ -1136,6 +1206,8 @@ DistributedNotificationCenter.default().addObserver(forName: Notification.Name("
     switch n.object as? String {
     case "down": snap.padDown()
     case "up": snap.padUp()
+    case "layer-down": snap.layer(true)
+    case "layer-up": snap.layer(false)
     default: break
     }
 }

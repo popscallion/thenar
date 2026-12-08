@@ -55,6 +55,10 @@ struct keymap_output {
 	 * "mute.tap", "L+back.press", "centre.drag", "play.tap". A repeat counts once, at its press.
 	 */
 	void (*use)(const char *what);
+	/* Optional (may be NULL): Play/Pause (the layer) went down or up; with it held the touchpad points freely, and the
+	 * computer's snapping (mac/snap) stands aside.
+	 */
+	void (*layer_changed)(bool down);
 };
 
 void keymap_init(const struct keymap_output *out);

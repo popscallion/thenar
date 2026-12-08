@@ -533,6 +533,10 @@ enum Sense {
             padNotify("down")
         } else if line.contains("remote: USE touch ") {
             padNotify("up")
+        } else if line.contains("remote: layer down") {
+            padNotify("layer-down")   // Play/Pause held: the touchpad points freely, snapping stands aside
+        } else if line.contains("remote: layer up") {
+            padNotify("layer-up")
         }
         if line.contains("remote: Siri down: clip") {
             CapCue.pressed()

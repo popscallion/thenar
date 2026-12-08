@@ -270,7 +270,7 @@ static void rim_decide(float dx, float dy, float x, float y)
 	}
 }
 
-static void finger_scroll(float dx, float dy)
+static __unused void finger_scroll(float dx, float dy) /* the layer used to scroll; kept for a later gesture */
 {
 	int wheel = 0, pan = 0;
 
@@ -345,7 +345,7 @@ static void flush_lag(void)
 		last_fy = fy = good_y;
 		return;
 	}
-	if (flushed || mode != POINTING || frames <= SETTLE_FRAMES || keymap_layer_held()) {
+	if (flushed || mode != POINTING || frames <= SETTLE_FRAMES) {
 		flushed = true;
 		return;
 	}
@@ -457,7 +457,7 @@ static void handle(const struct frame *f)
 	} else if (falling) {
 		tracef("lifting"); /* the finger lifting: its reading slides */
 	} else if (keymap_layer_held()) {
-		finger_scroll(dx, dy);
+		pointer(dx, dy, speed); /* precision: the layer held, the pointer moves freely (snapping stands aside) */
 	} else if (mode == RIM_UNDECIDED) {
 		rim_decide(dx, dy, fx, fy);
 	} else if (mode == CIRCLING) {

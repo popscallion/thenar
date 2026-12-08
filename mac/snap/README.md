@@ -42,6 +42,11 @@ a notification for each touch the board reports.
   sheet is the outer limit: only what is in it counts. Over editable text only a flick of `textflick 1600` points a second or more
   starts a walk, and it skips the text's own buttons; slower moves there place the caret.
 - No outline while a scroll moves the page; the screen is read again 300 ms after it stops.
+- Focus (`focus 1`, the default): while the thumb is on the touchpad, the remote's movement moves focus, not the
+  pointer: snap takes the movement out of the event stream and places the pointer on the outlined target (where nothing
+  is outlined, on the point the movement has reached; `focusgain 1` scales it). Over editable text the pointer moves
+  freely. Precision: with Play/Pause held the touchpad moves the pointer freely, nothing is outlined, and a click lands
+  exactly (the receiver announces the layer; the helper passes it on). `focus 0` goes back to moving the pointer.
 - Lines cross windows: the menu bar, the Dock and up to two other visible windows within the walk's reach are read with
   the window under the pointer.
 - A target is outlined only if the app finds it at its own centre (so not when an overlay or another part of the

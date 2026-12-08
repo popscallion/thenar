@@ -386,6 +386,9 @@ static void play_change(bool down, int64_t t)
 	if (down) {
 		play_down = true;
 		play_at = t;
+		if (out->layer_changed) {
+			out->layer_changed(true);
+		}
 		/* Pressed while something else is held: a chord, never a Return. */
 		play_used = (prev & ~REMOTE_PLAY) != 0;
 		if (held == M_CTRL) {
@@ -396,6 +399,9 @@ static void play_change(bool down, int64_t t)
 		return;
 	}
 	play_down = false;
+	if (out->layer_changed) {
+		out->layer_changed(false);
+	}
 	if (held == M_GUI) {
 		end_switcher(); /* the layer let go: the app switcher picks */
 	}
@@ -431,6 +437,9 @@ static void handle(uint16_t now, int64_t t)
 		}
 		if ((changed & REMOTE_PLAY) && !(now & REMOTE_PLAY)) {
 			play_down = false;
+			if (out->layer_changed) {
+				out->layer_changed(false);
+			}
 			if (held == M_GUI) {
 				end_switcher();
 			}
