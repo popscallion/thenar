@@ -561,6 +561,8 @@ final class Snap {
         if settings.log { say("stop: \(why)") }
         touching = false
         activeUntil = .distantPast
+        pendingUp?.cancel()
+        pendingUp = nil
         aimed = nil
         run = nil
         pool = nil
@@ -590,7 +592,16 @@ final class Snap {
         queue.async { indexDirty = true; Recognizer.shared.results.removeAll(); shownCache.removeAll() }
     }
 
+    /// A lift followed by a touch within 150 ms is a blip in the touch reports, not a lift: it ends nothing.
+    var pendingUp: DispatchWorkItem?
+
     func padDown() {
+        if let p = pendingUp {
+            p.cancel()
+            pendingUp = nil
+            if settings.log { say("pad blip") }
+            return
+        }
         if settings.log { say("pad down") }
         touching = true
         touchedAt = now()
@@ -598,12 +609,24 @@ final class Snap {
     }
 
     func padUp() {
+        let at = now()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.pendingUp = nil
+            self.lift(at: at)
+        }
+        pendingUp?.cancel()
+        pendingUp = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: item)
+    }
+
+    func lift(at: TimeInterval) {
         if settings.log { say("pad up") }
         touching = false
         run = nil
         activeUntil = Date().addingTimeInterval(settings.linger)
         // A lift moves the thumb: keep the target from just before it.
-        let before = targetAt(now() - 0.05)
+        let before = targetAt(at - 0.05)
         if !sameTarget(before, target) {
             if aimed != nil { aimed = before }
             set(before)

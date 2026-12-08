@@ -182,6 +182,7 @@ func indexAt(_ p: CGPoint) -> Index? {
     return ix
 }
 
+var coveredSaid = Set<String>()     // scan queue only: covered targets already logged
 var shownCache = [String: Bool]()   // scan queue only: whether each target is what the app finds at its centre
 func shownKey(_ t: Target) -> String {
     "\(t.role) \(Int(t.frame.minX)),\(Int(t.frame.minY)) \(Int(t.frame.width))x\(Int(t.frame.height))"
@@ -249,7 +250,7 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
             if Date() > until { break }
             let v = shownAt(t, pid: ix.pid) ?? true
             shownCache[shownKey(t)] = v
-            if !v, settings.log { say("covered: \(t.role) \"\(t.label)\" \(shownKey(t))") }
+            if !v, settings.log, coveredSaid.insert(shownKey(t)).inserted { say("covered: \(t.role) \"\(t.label)\" \(shownKey(t))") }
         }
         near = near.filter { shownCache[shownKey($0)] != false }
     }
