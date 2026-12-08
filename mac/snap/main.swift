@@ -548,6 +548,7 @@ final class Snap {
     var aimed: Target?          // the target a fast move ran ahead to
     var run: Run?               // walking: the line of targets a fast move lined up
     var lastScroll: TimeInterval = 0
+    var scrollQuietUntil: TimeInterval = 0
     var lastMoved: TimeInterval = 0
     var lastP = CGPoint.zero
     var lastFast: TimeInterval = 0
@@ -592,6 +593,14 @@ final class Snap {
     /// The page scrolled under the pointer: every frame read before is stale (the text read off the screen too).
     func scrolled() {
         let t = now()
+        // While the page moves nothing is outlined (an outline would stay where its target was); 300 ms after the last
+        // scroll event the screen is read afresh.
+        scrollQuietUntil = t + 0.3
+        if target != nil { set(nil) }
+        aimed = nil
+        run = nil
+        outline.hide(fade: 0.05)
+        guide.update(line: nil, ghost: nil, ghostAlpha: 0)
         guard t - lastScroll > 0.2 else { return }
         lastScroll = t
         pool = nil
@@ -695,6 +704,7 @@ final class Snap {
             guide.update(line: nil, ghost: nil, ghostAlpha: 0)
             return
         }
+        if t < scrollQuietUntil { return }   // scrolling: no outline, no fetch
         let walking = settings.walk && settings.ahead > 0
         let radius = max(settings.reach, (walking ? settings.far : settings.ahead) + 60) + 10
         if !fetching, pool.map({ t - $0.when > 0.05 || hypot($0.at.x - p.x, $0.at.y - p.y) > 20 }) ?? true {
