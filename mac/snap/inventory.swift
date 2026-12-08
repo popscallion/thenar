@@ -99,7 +99,7 @@ enum Inventory {
     }
 
     static func children(_ e: AXUIElement) -> [AXUIElement] {
-        (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        childrenOf(e, role: attr(e, kAXRoleAttribute) as? String ?? "")   // big tables: their visible rows, as the index reads them
     }
 
     /// Walk from root, writing one line per element. Returns the count written.

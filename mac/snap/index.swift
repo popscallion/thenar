@@ -78,6 +78,21 @@ func askForAccessibility(_ pid: pid_t, _ app: AXUIElement) {
     }
 }
 
+/// An element's children for the walk. A big table, outline or list (a mail list of 184,000 messages, a long Finder
+/// list) exposes only the rows on screen, as its visible rows, and may list no children at all: read those instead.
+func childrenOf(_ e: AXUIElement, role: String) -> [AXUIElement] {
+    if role == "AXTable" || role == "AXOutline" || role == "AXList" || role == "AXGrid" {
+        if let rows = attr(e, "AXVisibleRows") as? [AXUIElement], !rows.isEmpty {
+            // The header and other non-row children still come from the children, when there are few.
+            let kids = attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            let rest = kids.count <= 50 ? kids.filter { (attr($0, kAXRoleAttribute) as? String) != "AXRow" } : []
+            return rest + rows
+        }
+        if let vis = attr(e, "AXVisibleChildren") as? [AXUIElement], !vis.isEmpty { return vis }
+    }
+    return attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? []
+}
+
 /// Walk from root, collecting visible targets. clip: what of the subtree can be on screen.
 func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Target], nodes: inout Int, deadline: Date) {
     var areas = [CGRect](), sheets = [CGRect]()
@@ -119,7 +134,7 @@ func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Target], node
         }
         if role == "AXMenu" && f == nil { continue }   // a closed menu: its items are not on screen
         if depth < 40, !clipHere.isNull {
-            for k in (attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? []).reversed() {
+            for k in childrenOf(e, role: role).reversed() {
                 stack.append((k, clipHere, depth + 1, inWeb || role == "AXWebArea"))
             }
         }
