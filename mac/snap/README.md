@@ -25,6 +25,14 @@ a notification for each touch the board reports.
   once the highlight runs ahead), `ghost 1` (a faint dashed outline on the next target
   that way while moving). A click with the pointer on editable text always lands exactly there. A touch on
   the Mac's own trackpad stops snapping at once; another app coming forward clears the highlight.
+- Walking (`walk 1`, the default; `walk 0` goes back to the lookahead above): a fast, steady move lines up every target
+  ahead along its direction, up to `far 800` points, and the pointer's travel along that line steps through them in
+  order. Each target costs at least `step 24` points of travel (never more than its own distance, so the highlight does
+  not fall behind the pointer), and empty space between targets is covered `gain 3` times faster than the pointer
+  moves. The line stays while the pointer keeps to it, at any speed, so a small move on or back steps one target on or
+  back; drifting off it, a lift, or a fast move another way ends it.
+- A target is outlined only if the app finds it at its own centre (so not when an overlay or another part of the
+  window covers it); a scroll throws away everything read before it.
 - The outline: `color` (hex, `FF9F0A` orange by default), `width` (points, 2), `halo` (the dark edge's opacity, 0 to 1,
   0.55). Read every redraw; no restart needed.
 

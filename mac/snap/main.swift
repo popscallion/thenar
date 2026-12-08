@@ -20,6 +20,12 @@
 // run ahead of the pointer, 120; 0 turns directional selection off), settle (seconds after the last fast move that a
 // run-ahead highlight stays when the pointer stops short; 0, never settling back), line (1: the beam, an arrow from the
 // pointer along its motion, as long as the lookahead), ghost (1: a faint outline on the next target that way while moving).
+//
+// Walking (walk 1, the default): a fast, steady move instead lines up every target ahead along its direction, up to far
+// (800) points, and the pointer's travel along that line steps through them in order: each target costs at least step
+// (24) points of travel, and the empty space between targets is covered gain (3) times faster than the pointer moves.
+// The line stays while the pointer keeps to it, at any speed, so a small move on or back steps one target on or back;
+// moving off it, a lift, or a fast move another way ends it. walk 0 goes back to the lookahead above.
 
 import AppKit
 import ApplicationServices
@@ -38,6 +44,10 @@ struct Settings {
     var settle: TimeInterval = 0
     var line = true
     var ghost = true
+    var walk = true
+    var step: CGFloat = 24
+    var gain: CGFloat = 3
+    var far: CGFloat = 800
 
     static func read() -> Settings {
         let d = UserDefaults.standard   // the app's own domain, org.syndactyl.snap
@@ -52,6 +62,10 @@ struct Settings {
         if d.object(forKey: "settle") != nil { s.settle = max(0, min(10, d.double(forKey: "settle"))) }
         if d.object(forKey: "line") != nil { s.line = d.bool(forKey: "line") }
         if d.object(forKey: "ghost") != nil { s.ghost = d.bool(forKey: "ghost") }
+        if d.object(forKey: "walk") != nil { s.walk = d.bool(forKey: "walk") }
+        if d.object(forKey: "step") != nil { s.step = CGFloat(max(4, min(200, d.double(forKey: "step")))) }
+        if d.object(forKey: "gain") != nil { s.gain = CGFloat(max(0.5, min(20, d.double(forKey: "gain")))) }
+        if d.object(forKey: "far") != nil { s.far = CGFloat(max(100, min(3000, d.double(forKey: "far")))) }
         return s
     }
 }
@@ -415,6 +429,15 @@ struct Motion {
     }
 }
 
+/// Walking: the line a fast move lined up, and the targets along it with the travel that reaches each.
+struct Run {
+    var origin: CGPoint
+    var dir: CGVector
+    var halfWidth: CGFloat
+    var lane: [(target: Target, at: CGFloat)] = []
+    var laneFrom: TimeInterval = -1   // the pool the lane was read from
+}
+
 // MARK: - The guide (a line to a run-ahead highlight, a ghost on the next target)
 
 final class Guide {
@@ -519,6 +542,8 @@ final class Snap {
     var pool: Pool?
     var fetching = false
     var aimed: Target?          // the target a fast move ran ahead to
+    var run: Run?               // walking: the line of targets a fast move lined up
+    var lastScroll: TimeInterval = 0
     var lastFast: TimeInterval = 0
     var mode = "slow"
     let queue = DispatchQueue(label: "org.syndactyl.snap.scan", qos: .userInteractive)
@@ -537,6 +562,7 @@ final class Snap {
         touching = false
         activeUntil = .distantPast
         aimed = nil
+        run = nil
         pool = nil
         set(nil)
         outline.hide(fade: 0.1)
@@ -549,9 +575,19 @@ final class Snap {
     func refresh(_ why: String) {
         if settings.log { say("refresh: \(why)") }
         aimed = nil
+        run = nil
         pool = nil
         set(nil)
-        queue.async { indexDirty = true }
+        queue.async { indexDirty = true; shownCache.removeAll() }
+    }
+
+    /// The page scrolled under the pointer: every frame read before is stale (the text read off the screen too).
+    func scrolled() {
+        let t = now()
+        guard t - lastScroll > 0.2 else { return }
+        lastScroll = t
+        pool = nil
+        queue.async { indexDirty = true; Recognizer.shared.results.removeAll(); shownCache.removeAll() }
     }
 
     func padDown() {
@@ -564,6 +600,7 @@ final class Snap {
     func padUp() {
         if settings.log { say("pad up") }
         touching = false
+        run = nil
         activeUntil = Date().addingTimeInterval(settings.linger)
         // A lift moves the thumb: keep the target from just before it.
         let before = targetAt(now() - 0.05)
@@ -617,7 +654,8 @@ final class Snap {
             guide.update(line: nil, ghost: nil, ghostAlpha: 0)
             return
         }
-        let radius = max(settings.reach, settings.ahead + 60) + 10
+        let walking = settings.walk && settings.ahead > 0
+        let radius = max(settings.reach, (walking ? settings.far : settings.ahead) + 60) + 10
         if !fetching, pool.map({ t - $0.when > 0.05 || hypot($0.at.x - p.x, $0.at.y - p.y) > 20 }) ?? true {
             fetching = true
             queue.async {
@@ -635,7 +673,10 @@ final class Snap {
         }
         guard let pool = pool else { return }
         var ghost: (CGRect, CGFloat)?
-        if settings.ahead > 0, let d = motion.direction, let g = chooseFast(pool.targets, p, d) {
+        if walking {
+            let w = chooseWalk(pool, p, t)
+            if w.walking { ghost = w.ghost } else { chooseSlow(pool, p, t) }
+        } else if settings.ahead > 0, let d = motion.direction, let g = chooseFast(pool.targets, p, d) {
             ghost = g.ghost
             lastFast = t
         } else {
@@ -659,6 +700,84 @@ final class Snap {
         let gh = settings.ghost && touching && target != nil ? ghost : nil
         guide.update(line: beam?.0, lineAlpha: beam?.1 ?? 0, ghost: gh?.0, ghostAlpha: gh?.1 ?? 0)
         if !touching, Date() >= activeUntil { outline.hide() }
+    }
+
+    /// Walking: a fast, steady move lines up the targets ahead; the pointer's travel along the line steps through them.
+    /// Returns walking false when there is no line (the slow rule then runs).
+    func chooseWalk(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) -> (walking: Bool, ghost: (CGRect, CGFloat)?) {
+        if let d = motion.direction {
+            lastFast = t
+            if let r = run, r.dir.dx * d.dx + r.dir.dy * d.dy >= cos(35 * .pi / 180) {
+                // the same line: carry on along it
+            } else {
+                let across = target.map { abs(d.dx) >= abs(d.dy) ? $0.frame.height / 2 : $0.frame.width / 2 } ?? 0
+                run = Run(origin: p, dir: d, halfWidth: max(24, across))
+                if settings.log { say(String(format: "walk: from %d,%d toward %.2f,%.2f", Int(p.x), Int(p.y), d.dx, d.dy)) }
+            }
+        }
+        guard var r = run else { return (false, nil) }
+        let vx = p.x - r.origin.x, vy = p.y - r.origin.y
+        let s = vx * r.dir.dx + vy * r.dir.dy            // travel along the line
+        let off = abs(vx * r.dir.dy - vy * r.dir.dx)     // drift off it
+        if off > max(40, r.halfWidth * 2) || s < -settings.step || (settings.settle > 0 && t - lastFast > settings.settle) {
+            if settings.log { say(off > max(40, r.halfWidth * 2) ? "walk: off the line" : "walk: ended") }
+            run = nil
+            return (false, nil)
+        }
+        if r.laneFrom != pool.when {
+            r.lane = lane(pool.targets, origin: r.origin, dir: r.dir, halfWidth: r.halfWidth)
+            r.laneFrom = pool.when
+        }
+        mode = "walk"
+        // The last target whose travel has been reached; going back, a target is kept until 4 points short of it.
+        var k = -1
+        for (i, e) in r.lane.enumerated() where e.at <= s { k = i }
+        if let cur = r.lane.firstIndex(where: { sameTarget($0.target, target) }), k == cur - 1, s > r.lane[cur].at - 4 { k = cur }
+        if k >= 0 {
+            if !sameTarget(r.lane[k].target, target) { lastFast = t }   // a step counts as motion for `settle`
+            set(r.lane[k].target)
+            aimed = target
+        }
+        run = r
+        guard !r.lane.isEmpty else { return (false, nil) }   // nothing that way (yet): the slow rule; the line stays
+        // The ghost: the next target on, stronger as the travel nears it.
+        var ghost: (CGRect, CGFloat)?
+        if k + 1 < r.lane.count {
+            let from = k >= 0 ? r.lane[k].at : 0, to = r.lane[k + 1].at
+            let progress = to > from ? max(0, min(1, (s - from) / (to - from))) : 1
+            ghost = (r.lane[k + 1].target.frame, 0.15 + 0.45 * progress)
+        }
+        return (true, ghost)
+    }
+
+    /// The targets ahead of origin along dir, within halfWidth of the line and `far` of origin, in order, each with the
+    /// pointer travel that reaches it: at least `step` more than the one before, or the gap between them over `gain`.
+    func lane(_ targets: [Target], origin o: CGPoint, dir d: CGVector, halfWidth: CGFloat) -> [(target: Target, at: CGFloat)] {
+        var row = [(t: Target, f: CGFloat, lat: CGFloat)]()
+        for tg in dedupe(targets, at: o) where !tg.frame.contains(o) {
+            var fMin = CGFloat.infinity, fMax = -CGFloat.infinity, aMin = CGFloat.infinity, aMax = -CGFloat.infinity
+            for x in [tg.frame.minX, tg.frame.maxX] {
+                for y in [tg.frame.minY, tg.frame.maxY] {
+                    let f = (x - o.x) * d.dx + (y - o.y) * d.dy
+                    let a = (x - o.x) * d.dy - (y - o.y) * d.dx
+                    fMin = min(fMin, f); fMax = max(fMax, f); aMin = min(aMin, a); aMax = max(aMax, a)
+                }
+            }
+            let lat = aMin > 0 ? aMin : (aMax < 0 ? -aMax : 0)   // 0 when the line passes through the target
+            guard fMax > 0, lat <= halfWidth, fMin <= settings.far else { continue }
+            row.append((tg, max(0, fMin), lat))
+        }
+        row.sort { $0.f != $1.f ? $0.f < $1.f : $0.lat < $1.lat }
+        var out = [(target: Target, at: CGFloat)]()
+        var prevF: CGFloat = 0, prevAt: CGFloat = 0
+        for (i, e) in row.enumerated() {
+            let gap = (e.f - prevF) / settings.gain
+            // Never more travel than the target's own distance: the highlight does not fall behind the pointer.
+            let at = min(i == 0 ? min(gap, settings.step) : prevAt + max(settings.step, gap), e.f)
+            out.append((e.t, at))
+            prevF = e.f; prevAt = at
+        }
+        return out
     }
 
     /// A fast, steady move: the highlight runs ahead along the direction, further the faster it goes, up to `ahead`.
@@ -836,6 +955,9 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
     case .leftMouseDragged, .rightMouseDragged, .mouseMoved:
         if held != nil { releaseHeld(redirect: false) }
         return e
+    case .scrollWheel:
+        if snap.active { DispatchQueue.main.async { snap.scrolled() } }
+        return e
     default:
         return e
     }
@@ -843,7 +965,7 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
 
 func startTap() -> Bool {
     let mask: CGEventMask = [CGEventType.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
-                             .leftMouseDragged, .rightMouseDragged]
+                             .leftMouseDragged, .rightMouseDragged, .scrollWheel]
         .reduce(0) { $0 | (1 << CGEventMask($1.rawValue)) } | (1 << 29)
     guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                        eventsOfInterest: mask,

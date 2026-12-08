@@ -117,6 +117,7 @@ func indexAt(_ p: CGPoint) -> Index? {
     let front = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
     let key = system ? (w.layer == 20 ? "dock" : "menu bar \(front)") : "\(w.pid) \(Int(w.frame.minX)),\(Int(w.frame.minY)) \(Int(w.frame.width))x\(Int(w.frame.height))"
     if let ix = indexes[key], !indexDirty, Date().timeIntervalSince(ix.built) < (system ? 2 : indexMaxAge) { return ix }
+    if indexDirty || shownCache.count > 2000 { shownCache.removeAll() }   // after a click, a touch or a scroll
     indexDirty = false
 
     let t0 = Date()
@@ -181,6 +182,28 @@ func indexAt(_ p: CGPoint) -> Index? {
     return ix
 }
 
+var shownCache = [String: Bool]()   // scan queue only: whether each target is what the app finds at its centre
+func shownKey(_ t: Target) -> String {
+    "\(t.role) \(Int(t.frame.minX)),\(Int(t.frame.minY)) \(Int(t.frame.width))x\(Int(t.frame.height))"
+}
+
+/// Whether the app finds this target (or something inside it) at the target's centre; nil if it cannot say.
+func shownAt(_ t: Target, pid: pid_t) -> Bool? {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.05)
+    var e: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(app, Float(t.frame.midX), Float(t.frame.midY), &e) == .success,
+          var cur = e else { return nil }
+    for _ in 0..<10 {
+        if (attr(cur, kAXRoleAttribute) as? String) == t.role, let f = frameOf(cur),
+           abs(f.minX - t.frame.minX) < 2, abs(f.minY - t.frame.minY) < 2,
+           abs(f.width - t.frame.width) < 2, abs(f.height - t.frame.height) < 2 { return true }
+        guard let parent = attr(cur, kAXParentAttribute) else { break }
+        cur = parent as! AXUIElement
+    }
+    return false
+}
+
 /// Nested duplicates, by the ruled rules: a generic inside any other target goes; an inner row goes; a control inside a
 /// control goes; a control inside a row goes unless the pointer is on or next to it, in which case the row goes.
 func dedupe(_ found: [Target], at p: CGPoint) -> [Target] {
@@ -216,7 +239,20 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
         if let r = Recognizer.shared.results[ix.key] { all = mergeText(ix.targets, lines: r.lines, window: ix.window) }
         Recognizer.shared.request(key: ix.key, frame: ix.window)
     }
-    let near = all.filter { distance(p, $0.frame) <= radius }
+    var near = all.filter { distance(p, $0.frame) <= radius }
+    // Covered inside its own window (an overlay, a collapsed or scrolled-away part the tree still lists): ask the app
+    // what is at each target's centre, nearest first, a few per fetch, and drop those that answer with something else.
+    if !ix.key.hasPrefix("menu bar"), ix.key != "dock" {
+        let until = Date().addingTimeInterval(0.015)
+        for t in near.sorted(by: { distance(p, $0.frame) < distance(p, $1.frame) })
+        where t.role != "text" && shownCache[shownKey(t)] == nil {
+            if Date() > until { break }
+            let v = shownAt(t, pid: ix.pid) ?? true
+            shownCache[shownKey(t)] = v
+            if !v, settings.log { say("covered: \(t.role) \"\(t.label)\" \(shownKey(t))") }
+        }
+        near = near.filter { shownCache[shownKey($0)] != false }
+    }
     // What is under the pointer: editable text (a click there always lands exactly, whatever is highlighted), or text,
     // a document or an image (exact unless a target is round the pointer).
     var exact = false, editable = false
