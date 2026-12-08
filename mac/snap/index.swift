@@ -105,8 +105,8 @@ func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Target], node
 }
 
 /// The index for what is under p, built or reused.
-func indexAt(_ p: CGPoint) -> Index? {
-    let wins = windowsFrontToBack()
+func indexAt(_ p: CGPoint, maxAge: TimeInterval = indexMaxAge, wins given: [WinInfo]? = nil) -> Index? {
+    let wins = given ?? windowsFrontToBack()
     guard let w = wins.first(where: { $0.frame.contains(p) }) else { return nil }
     let screens = NSScreen.screens.map { s -> CGRect in
         let h = NSScreen.screens.first?.frame.height ?? s.frame.height
@@ -116,9 +116,7 @@ func indexAt(_ p: CGPoint) -> Index? {
     let system = w.layer == 20 || w.layer == 24 || w.layer == 25   // the Dock, the menu bar, its icons (open menus, at 101, belong to their app)
     let front = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
     let key = system ? (w.layer == 20 ? "dock" : "menu bar \(front)") : "\(w.pid) \(Int(w.frame.minX)),\(Int(w.frame.minY)) \(Int(w.frame.width))x\(Int(w.frame.height))"
-    if let ix = indexes[key], !indexDirty, Date().timeIntervalSince(ix.built) < (system ? 2 : indexMaxAge) { return ix }
-    if indexDirty || shownCache.count > 2000 { shownCache.removeAll() }   // after a click, a touch or a scroll
-    indexDirty = false
+    if let ix = indexes[key], !indexDirty, Date().timeIntervalSince(ix.built) < (system ? 2 : maxAge) { return ix }
 
     let t0 = Date()
     var found = [Target]()
@@ -234,25 +232,57 @@ struct Pool {
 
 func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
     let now = ProcessInfo.processInfo.systemUptime
-    guard let ix = indexAt(p) else { return Pool(targets: [], exactAtPointer: false, at: p, when: now) }
-    var all = ix.targets
-    if !ix.key.hasPrefix("menu bar"), ix.key != "dock" {
-        if let r = Recognizer.shared.results[ix.key] { all = mergeText(ix.targets, lines: r.lines, window: ix.window) }
-        Recognizer.shared.request(key: ix.key, frame: ix.window)
+    let dirty = indexDirty   // after a click, a touch or a scroll: the window under the pointer is read again
+    if dirty { shownCache.removeAll(); indexDirty = false }
+    if shownCache.count > 2000 { shownCache.removeAll() }
+    let wins = windowsFrontToBack()
+    guard let ix = indexAt(p, maxAge: dirty ? 0 : indexMaxAge, wins: wins) else { return Pool(targets: [], exactAtPointer: false, at: p, when: now) }
+    // Lines cross windows: the menu bar, the Dock, and up to two other windows within the radius, each read where it is
+    // topmost at its centre (kept for 3 s; the window under the pointer for 1 s).
+    var others = [Index]()
+    var seen: Set<String> = [ix.key]
+    func add(_ q: CGPoint) {
+        guard let o = indexAt(q, maxAge: 3, wins: wins), !seen.contains(o.key) else { return }
+        seen.insert(o.key)
+        others.append(o)
     }
-    var near = all.filter { distance(p, $0.frame) <= radius }
-    // Covered inside its own window (an overlay, a collapsed or scrolled-away part the tree still lists): ask the app
-    // what is at each target's centre, nearest first, a few per fetch, and drop those that answer with something else.
-    if !ix.key.hasPrefix("menu bar"), ix.key != "dock" {
-        let until = Date().addingTimeInterval(0.015)
-        for t in near.sorted(by: { distance(p, $0.frame) < distance(p, $1.frame) })
-        where t.role != "text" && shownCache[shownKey(t)] == nil {
-            if Date() > until { break }
-            let v = shownAt(t, pid: ix.pid) ?? true
-            shownCache[shownKey(t)] = v
-            if !v, settings.log, coveredSaid.insert(shownKey(t)).inserted { say("covered: \(t.role) \"\(t.label)\" \(shownKey(t))") }
+    for w in wins where w.layer == 24 || w.layer == 25 {
+        if distance(p, w.frame) <= radius { add(CGPoint(x: min(max(p.x, w.frame.minX + 1), w.frame.maxX - 1), y: w.frame.midY)); break }
+    }
+    if let d = wins.first(where: { $0.layer == 20 && $0.frame.height < 200 }), distance(p, d.frame) <= radius {
+        add(CGPoint(x: d.frame.midX, y: d.frame.midY))
+    }
+    var extra = 0
+    for w in wins where w.layer == 0 && extra < 2 && !w.frame.contains(p) && distance(p, w.frame) <= radius {
+        let c = CGPoint(x: w.frame.midX, y: w.frame.midY)
+        guard let top = wins.first(where: { $0.frame.contains(c) }), top.pid == w.pid, top.frame == w.frame else { continue }
+        let before = others.count
+        add(c)
+        if others.count > before { extra += 1 }
+    }
+    var near = [Target]()
+    for x in [ix] + others {
+        var all = x.targets
+        let system = x.key.hasPrefix("menu bar") || x.key == "dock"
+        if !system {
+            if let r = Recognizer.shared.results[x.key] { all = mergeText(x.targets, lines: r.lines, window: x.window) }
+            if x === ix { Recognizer.shared.request(key: x.key, frame: x.window) }
         }
-        near = near.filter { shownCache[shownKey($0)] != false }
+        var mine = all.filter { distance(p, $0.frame) <= radius }
+        // Covered inside its own window (an overlay, a collapsed or scrolled-away part the tree still lists): ask the
+        // app what is at each target's centre, nearest first, a few per fetch, and drop those answering with another.
+        if !system {
+            let until = Date().addingTimeInterval(x === ix ? 0.015 : 0.005)
+            for t in mine.sorted(by: { distance(p, $0.frame) < distance(p, $1.frame) })
+            where t.role != "text" && shownCache[shownKey(t)] == nil {
+                if Date() > until { break }
+                let v = shownAt(t, pid: x.pid) ?? true
+                shownCache[shownKey(t)] = v
+                if !v, settings.log, coveredSaid.insert(shownKey(t)).inserted { say("covered: \(t.role) \"\(t.label)\" \(shownKey(t))") }
+            }
+            mine = mine.filter { shownCache[shownKey($0)] != false }
+        }
+        near += mine
     }
     // What is under the pointer: editable text (a click there always lands exactly, whatever is highlighted), or text,
     // a document or an image (exact unless a target is round the pointer).
@@ -272,7 +302,7 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
     }
     if near.contains(where: { $0.frame.contains(p) }) { exact = false }
     if settings.probe {
-        say("probe at \(Int(p.x)),\(Int(p.y)): \(ix.targets.count) indexed, \(near.count) near\(exact ? ", exact" : "")\(editable ? ", editable" : "")")
+        say("probe at \(Int(p.x)),\(Int(p.y)): \(ix.targets.count) indexed, \(others.count) more windows, \(near.count) near\(exact ? ", exact" : "")\(editable ? ", editable" : "")")
     }
     return Pool(targets: near, exactAtPointer: exact, editableAtPointer: editable, at: p, when: now)
 }

@@ -31,6 +31,13 @@ a notification for each touch the board reports.
   not fall behind the pointer), and empty space between targets is covered `gain 3` times faster than the pointer
   moves. The line stays while the pointer keeps to it, at any speed, so a small move on or back steps one target on or
   back; drifting off it, a lift, or a fast move another way ends it.
+- Always (`always 1`, the default): while the thumb is on the touchpad something is always outlined, the nearest target
+  within 400 points, over text, documents and images too; only editable text is exact (no outline, the click lands where
+  the pointer is). `always 0` goes back to snapping within `reach` only. Jump (`jump 1`): when a walk comes to rest (no
+  movement for 150 ms) or the thumb lifts, the pointer moves onto the outlined target, so what is under the pointer is
+  what is outlined.
+- Lines cross windows: the menu bar, the Dock and up to two other visible windows within the walk's reach are read with
+  the window under the pointer.
 - A target is outlined only if the app finds it at its own centre (so not when an overlay or another part of the
   window covers it); a scroll throws away everything read before it.
 - The outline: `color` (hex, `FF9F0A` orange by default), `width` (points, 2), `halo` (the dark edge's opacity, 0 to 1,

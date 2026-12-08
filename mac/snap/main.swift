@@ -48,6 +48,8 @@ struct Settings {
     var step: CGFloat = 24
     var gain: CGFloat = 3
     var far: CGFloat = 800
+    var always = true
+    var jump = true
 
     static func read() -> Settings {
         let d = UserDefaults.standard   // the app's own domain, org.syndactyl.snap
@@ -65,6 +67,8 @@ struct Settings {
         if d.object(forKey: "walk") != nil { s.walk = d.bool(forKey: "walk") }
         if d.object(forKey: "step") != nil { s.step = CGFloat(max(4, min(200, d.double(forKey: "step")))) }
         if d.object(forKey: "gain") != nil { s.gain = CGFloat(max(0.5, min(20, d.double(forKey: "gain")))) }
+        if d.object(forKey: "always") != nil { s.always = d.bool(forKey: "always") }
+        if d.object(forKey: "jump") != nil { s.jump = d.bool(forKey: "jump") }
         if d.object(forKey: "far") != nil { s.far = CGFloat(max(100, min(3000, d.double(forKey: "far")))) }
         return s
     }
@@ -544,6 +548,8 @@ final class Snap {
     var aimed: Target?          // the target a fast move ran ahead to
     var run: Run?               // walking: the line of targets a fast move lined up
     var lastScroll: TimeInterval = 0
+    var lastMoved: TimeInterval = 0
+    var lastP = CGPoint.zero
     var lastFast: TimeInterval = 0
     var mode = "slow"
     let queue = DispatchQueue(label: "org.syndactyl.snap.scan", qos: .userInteractive)
@@ -623,6 +629,7 @@ final class Snap {
     func lift(at: TimeInterval) {
         if settings.log { say("pad up") }
         touching = false
+        let walking = run != nil
         run = nil
         activeUntil = Date().addingTimeInterval(settings.linger)
         // A lift moves the thumb: keep the target from just before it.
@@ -631,6 +638,17 @@ final class Snap {
             if aimed != nil { aimed = before }
             set(before)
         }
+        if walking, settings.jump, let b = before, !b.frame.contains(pointer()) { jump(to: b, "lift") }
+    }
+
+    /// Move the pointer onto a target (its centre); the walk that led there ends, and the target stays outlined.
+    func jump(to tg: Target, _ why: String) {
+        let c = CGPoint(x: tg.frame.midX, y: tg.frame.midY)
+        moveCursor(to: c)
+        run = nil
+        aimed = tg
+        lastP = c
+        if settings.log { say("jump (\(why)) to \(Int(c.x)),\(Int(c.y))") }
     }
 
     func targetAt(_ t: TimeInterval) -> Target? {
@@ -704,6 +722,12 @@ final class Snap {
             lastFast = t
         } else {
             chooseSlow(pool, p, t)
+        }
+        // At rest after a walk: the pointer jumps onto the target, so what is under it is what is outlined.
+        if hypot(p.x - lastP.x, p.y - lastP.y) > 0.5 { lastMoved = t }
+        lastP = p
+        if settings.jump, run != nil, touching, let tg = target, !tg.frame.contains(p), t - lastMoved > 0.15 {
+            jump(to: tg, "rest")
         }
         // The beam: where the pointer is heading, as soon as it moves, before any hop: it fades in from 40 pt/s and is
         // full from the speed at which the highlight starts to run ahead; its length is how far ahead it looks.
@@ -859,7 +883,8 @@ final class Snap {
     func chooseSlow(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) {
         mode = "slow"
         let kept = dedupe(pool.targets, at: p)
-        if let a = aimed, !pool.editableAtPointer, kept.contains(where: { sameTarget($0, a) }), distance(p, a.frame) <= max(settings.ahead, settings.reach),
+        let keepFor = settings.always ? settings.far : max(settings.ahead, settings.reach)
+        if let a = aimed, !pool.editableAtPointer, kept.contains(where: { sameTarget($0, a) }), distance(p, a.frame) <= keepFor,
            settings.settle == 0 || t - lastFast < settings.settle,
            !kept.contains(where: { $0.frame.contains(p) && !sameTarget($0, a) }) {
             if !sameTarget(target, a) { set(a) }
@@ -870,8 +895,11 @@ final class Snap {
             set(nil)
             return
         }
-        let near = kept.filter { distance(p, $0.frame) <= settings.reach }.map { ($0, score($0, p)) }.sorted { $0.1 < $1.1 }
-        if near.isEmpty || (pool.exactAtPointer && !near.contains(where: { $0.0.frame.contains(p) })) {
+        // Always: the nearest target within 400 points, over text, documents and images too (only editable text is
+        // exact); otherwise within reach, and exact over text, documents and images.
+        let limit = settings.always ? max(settings.reach, 400) : settings.reach
+        let near = kept.filter { distance(p, $0.frame) <= limit }.map { ($0, score($0, p)) }.sorted { $0.1 < $1.1 }
+        if near.isEmpty || (!settings.always && pool.exactAtPointer && !near.contains(where: { $0.0.frame.contains(p) })) {
             set(nil)
             return
         }
