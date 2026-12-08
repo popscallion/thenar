@@ -137,8 +137,8 @@ static atomic_t raw;
 static bool play_down, play_used;
 static int64_t play_at;
 /* A switcher holds one modifier between presses: Command for the app switcher (while the layer is held), Control for
- * tab switching (until a pick: a Play/Pause or centre press picks and does nothing else, Power cancels with Escape, a
- * touch on the touchpad or any other button picks; so an app with a recent-first list shows it for as long as needed).
+ * tab switching (until a pick: a Play/Pause or centre press picks and does nothing else, Power cancels with Escape, any
+ * other button picks; so an app with a recent-first list shows it for as long as needed).
  */
 static uint8_t held;
 static int64_t held_at;
@@ -146,8 +146,6 @@ static bool pocket;
 static atomic_t reset_pending;
 /* A drag: the centre click held while the finger moves (asked by the touchpad, keymap_drag_request). */
 static atomic_t drag_pending, dragging;
-/* A touch landed on the touchpad (keymap_touch): tab switching picks. */
-static atomic_t touch_pending;
 static int64_t drag_at;
 
 K_MSGQ_DEFINE(keymap_events, sizeof(struct event), 32, 4);
@@ -515,10 +513,6 @@ static void process(struct k_work *work)
 	while (k_msgq_get(&keymap_events, &e, K_NO_WAIT) == 0) {
 		handle(e.buttons, e.at);
 	}
-	if (atomic_clear(&touch_pending) && held == M_CTRL) {
-		note("switcher: picked (touch)");
-		end_switcher();
-	}
 	if (atomic_clear(&drag_pending)) {
 		start_drag(); /* after the reports queued before it: a release already in the queue wins */
 	}
@@ -553,10 +547,9 @@ void keymap_reset(void)
 	k_work_submit(&process_work);
 }
 
-void keymap_touch(void)
+bool keymap_tab_switching(void)
 {
-	atomic_set(&touch_pending, 1);
-	k_work_submit(&process_work);
+	return held == M_CTRL; /* a byte, read from the touchpad's thread: a stale answer costs one scroll step */
 }
 
 void keymap_drag_request(void)

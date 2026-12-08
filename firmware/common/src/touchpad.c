@@ -292,7 +292,9 @@ static void finger_scroll(float dx, float dy)
 	}
 	if (wheel || pan) {
 		tracef("scroll %d %d", wheel, pan);
-		out->scroll(clamp8(invert ? -wheel : wheel), clamp8(invert ? -pan : pan));
+		if (!keymap_tab_switching()) {
+			out->scroll(clamp8(invert ? -wheel : wheel), clamp8(invert ? -pan : pan));
+		}
 		touch_scroll += abs(wheel) + abs(pan);
 	}
 }
@@ -319,7 +321,9 @@ static void edge_scroll(int lx, int ly, int x, int y)
 	}
 	if (wheel) {
 		tracef("circle %d", wheel);
-		out->scroll(clamp8(invert ? -wheel : wheel), 0);
+		if (!keymap_tab_switching()) {
+			out->scroll(clamp8(invert ? -wheel : wheel), 0);
+		}
 		touch_circle += abs(wheel);
 	}
 }
@@ -371,7 +375,6 @@ static void handle(const struct frame *f)
 		if (out && out->touch_start) {
 			out->touch_start();
 		}
-		keymap_touch();
 		touch_px = touch_scroll = touch_circle = 0;
 		touch_drag = false;
 		frames = 0;

@@ -13,8 +13,8 @@
  * a lost link), repeats stop after 10 s, and a switcher lets go of its modifier after 10 s. The app switcher (layer +
  * volume) holds Command while the layer is held, and only the volume rocker acts meanwhile; tab switching (volume)
  * holds Control until a pick, so apps with a recent-first tab list show it for as long as needed: a
- * Play/Pause or centre press picks and does nothing else, Power cancels (Escape), a touch on the touchpad picks, and
- * any other button lets go of Control before it acts.
+ * Play/Pause or centre press picks and does nothing else, Power cancels (Escape), and any other button lets go of
+ * Control before it acts.
  */
 
 #ifndef SYNDACTYL_KEYMAP_H_
@@ -73,8 +73,8 @@ void keymap_reset(void);
  */
 void keymap_drag_request(void);
 
-/* A touch has landed on the touchpad: tab switching picks (any thread). */
-void keymap_touch(void);
+/* Tab switching is holding Control (the touchpad sends no scroll meanwhile: Control+scroll zooms). */
+bool keymap_tab_switching(void);
 
 /* Whether a drag holds the left button (the touchpad then moves the pointer while the click is down). */
 bool keymap_dragging(void);
