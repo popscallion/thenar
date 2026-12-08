@@ -173,7 +173,13 @@ func candidate(_ e: AXUIElement, role: String) -> Target? {
 
 func candidateCore(_ e: AXUIElement, role: String) -> Target? {
     let kind: Kind
-    if controlRoles.contains(role) {
+    if editableRoles.contains(role) {
+        // Editable text is a target too (a walk can reach it, a click focuses it); with the pointer inside it, nothing is
+        // outlined and a click lands exactly (chooseSlow, clickTarget).
+        guard let f = frameOf(e), f.width <= 1600, f.height <= 700 else { whyNot = "too big"; return nil }
+        whyNot = "ok"
+        return Target(frame: f, role: role, label: labelOf(e), kind: .control)
+    } else if controlRoles.contains(role) {
         kind = .control
     } else if rowRoles.contains(role) {
         kind = .row
@@ -952,7 +958,7 @@ final class Snap {
             return
         }
         aimed = nil
-        if pool.editableAtPointer, !kept.contains(where: { $0.frame.contains(p) }) {
+        if pool.editableAtPointer, !kept.contains(where: { $0.frame.contains(p) && !editableRoles.contains($0.role) }) {
             set(nil)
             return
         }
