@@ -27,8 +27,8 @@ a notification for each touch the board reports.
   the Mac's own trackpad stops snapping at once; another app coming forward clears the highlight.
 - Walking (`walk 1`, the default; `walk 0` goes back to the lookahead above): a fast, steady move lines up every target
   ahead along its direction, up to `far 800` points, and the pointer's travel along that line steps through them in
-  order. Each target costs at least `step 40` points of travel (even where targets sit closer than that; the highlight may fall behind the pointer, and
-  a rest brings the pointer to it), and empty space between targets is covered `gain 3` times faster than the pointer
+  order. The next target costs `step 30` of travel, each one after `decay 0.85` times the one before (even where targets sit closer than that; the highlight may fall behind the pointer, and
+  a rest brings the pointer to it), and empty space between targets is covered `gain 6` times faster than the pointer
   moves. The line stays while the pointer keeps to it, at any speed, so a small move on or back steps one target on or
   back; drifting off it, a lift, or a fast move another way ends it.
 - Always (`always 1`, the default): while the thumb is on the touchpad something is always outlined, the nearest target
@@ -47,6 +47,10 @@ a notification for each touch the board reports.
   is outlined, on the point the movement has reached; `focusgain 1` scales it). Over editable text the pointer moves
   freely. Precision: with Play/Pause held the touchpad moves the pointer freely, nothing is outlined, and a click lands
   exactly (the receiver announces the layer; the helper passes it on). `focus 0` goes back to moving the pointer.
+- Raw input: focus is moved by the receiver's own movement, read from it as a HID device (before macOS accelerates it,
+  and only the remote's), when Input Monitoring is allowed; otherwise by the pointer events' deltas.
+- The trail: in focus mode the next three targets along a walk are outlined, each fainter; the beam shows only while
+  Play/Pause is held (precision).
 - Lines cross windows: the menu bar, the Dock and up to two other visible windows within the walk's reach are read with
   the window under the pointer.
 - A target is outlined only if the app finds it at its own centre (so not when an overlay or another part of the

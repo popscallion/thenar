@@ -45,9 +45,10 @@ struct Settings {
     var line = true
     var ghost = true
     var walk = true
-    var step: CGFloat = 40
+    var step: CGFloat = 30
+    var decay: CGFloat = 0.85
     var textFlick: CGFloat = 1600
-    var gain: CGFloat = 3
+    var gain: CGFloat = 6
     var far: CGFloat = 800
     var always = true
     var focus = true
@@ -69,6 +70,7 @@ struct Settings {
         if d.object(forKey: "ghost") != nil { s.ghost = d.bool(forKey: "ghost") }
         if d.object(forKey: "walk") != nil { s.walk = d.bool(forKey: "walk") }
         if d.object(forKey: "step") != nil { s.step = CGFloat(max(4, min(200, d.double(forKey: "step")))) }
+        if d.object(forKey: "decay") != nil { s.decay = CGFloat(max(0.3, min(1, d.double(forKey: "decay")))) }
         if d.object(forKey: "gain") != nil { s.gain = CGFloat(max(0.5, min(20, d.double(forKey: "gain")))) }
         if d.object(forKey: "focus") != nil { s.focus = d.bool(forKey: "focus") }
         if d.object(forKey: "focusgain") != nil { s.focusGain = CGFloat(max(0.2, min(10, d.double(forKey: "focusgain")))) }
@@ -479,31 +481,32 @@ final class Guide {
         return CGPoint(x: p.x - panel.frame.minX, y: primaryH - p.y - panel.frame.minY)
     }
 
-    func update(line: (CGPoint, CGPoint)?, lineAlpha: CGFloat = 1, ghost: CGRect?, ghostAlpha: CGFloat) {
-        if line == nil && ghost == nil {
+    func update(line: (CGPoint, CGPoint)?, lineAlpha: CGFloat = 1, trail: [(CGRect, CGFloat)]) {
+        if line == nil && trail.isEmpty {
             if panel.isVisible { panel.orderOut(nil) }
-            view.line = nil; view.ghost = nil
+            view.line = nil; view.trail = []
             return
         }
         let union = NSScreen.screens.reduce(NSRect.null) { $0.union($1.frame) }
         if panel.frame != union { panel.setFrame(union, display: false) }
         if !panel.isVisible { panel.orderFrontRegardless() }
         let newLine = line.map { (local($0.0), local($0.1)) }
-        let newGhost = ghost.map { r -> CGRect in
+        let newTrail = trail.map { (r, a) -> (CGRect, CGFloat) in
             let o = local(CGPoint(x: r.minX, y: r.maxY))
-            return CGRect(x: o.x, y: o.y, width: r.width, height: r.height)
+            return (CGRect(x: o.x, y: o.y, width: r.width, height: r.height), a)
         }
         func moved(_ a: CGPoint?, _ b: CGPoint?) -> Bool {
             guard let a = a, let b = b else { return (a == nil) != (b == nil) }
             return abs(a.x - b.x) > 0.5 || abs(a.y - b.y) > 0.5
         }
-        let changed = moved(view.line?.0, newLine?.0) || moved(view.line?.1, newLine?.1) || view.ghost != newGhost ||
-            abs(view.ghostAlpha - ghostAlpha) > 0.03 || abs(view.lineAlpha - lineAlpha) > 0.03
+        let trailChanged = newTrail.count != view.trail.count ||
+            zip(newTrail, view.trail).contains { $0.0 != $1.0 || abs($0.1 - $1.1) > 0.03 }
+        let changed = moved(view.line?.0, newLine?.0) || moved(view.line?.1, newLine?.1) || trailChanged ||
+            abs(view.lineAlpha - lineAlpha) > 0.03
         guard changed else { return }
         view.line = newLine
         view.lineAlpha = lineAlpha
-        view.ghost = newGhost
-        view.ghostAlpha = ghostAlpha
+        view.trail = newTrail
         view.needsDisplay = true
     }
 }
@@ -511,8 +514,7 @@ final class Guide {
 final class GuideView: NSView {
     var line: (CGPoint, CGPoint)?     // the beam: from the pointer along the motion
     var lineAlpha: CGFloat = 0
-    var ghost: CGRect?
-    var ghostAlpha: CGFloat = 0
+    var trail = [(CGRect, CGFloat)]()   // the next targets along the walk, fainter the further on
 
     override func draw(_ dirtyRect: NSRect) {
         if let (a, b) = line {
@@ -536,11 +538,10 @@ final class GuideView: NSView {
             outlineColor.withAlphaComponent(lineAlpha).setStroke()
             path.stroke()
         }
-        if let g = ghost {
+        for (g, a) in trail {   // solid, like the outline, only fainter
             let path = NSBezierPath(roundedRect: g.insetBy(dx: -2, dy: -2), xRadius: 5, yRadius: 5)
-            path.lineWidth = 1.5
-            path.setLineDash([4, 3], count: 2, phase: 0)
-            outlineColor.withAlphaComponent(ghostAlpha).setStroke()
+            path.lineWidth = 2
+            outlineColor.withAlphaComponent(a).setStroke()
             path.stroke()
         }
     }
@@ -598,7 +599,7 @@ final class Snap {
         pool = nil
         set(nil)
         outline.hide(fade: 0.1)
-        guide.update(line: nil, ghost: nil, ghostAlpha: 0)
+        guide.update(line: nil, trail: [])
         queue.async { indexDirty = true }
     }
 
@@ -624,7 +625,7 @@ final class Snap {
         run = nil
         restAnchor = nil
         outline.hide(fade: 0.05)
-        guide.update(line: nil, ghost: nil, ghostAlpha: 0)
+        guide.update(line: nil, trail: [])
         pool = nil
         queue.async { indexDirty = true; shownCache.removeAll() }
     }
@@ -639,7 +640,7 @@ final class Snap {
         run = nil
         restAnchor = nil
         outline.hide(fade: 0.05)
-        guide.update(line: nil, ghost: nil, ghostAlpha: 0)
+        guide.update(line: nil, trail: [])
         guard t - lastScroll > 0.2 else { return }
         lastScroll = t
         pool = nil
@@ -722,7 +723,7 @@ final class Snap {
         if down {
             set(nil)
             outline.hide(fade: 0.05)
-            guide.update(line: nil, ghost: nil, ghostAlpha: 0)
+            guide.update(line: nil, trail: [])
         } else {
             vp = pointer()
         }
@@ -778,14 +779,27 @@ final class Snap {
     /// Sixty times a second: sample the pointer, choose, draw; fetch fresh targets in the background.
     func frame() {
         let t = now()
-        if precision { return }   // Play/Pause held: the pointer is free, nothing outlined
+        if precision {   // Play/Pause held: the pointer is free, nothing outlined; the beam shows where it is heading
+            let pp = pointer()
+            motion.update(pp, t)
+            let sp = motion.speed
+            if settings.line, sp > 40 {
+                let d = CGVector(dx: motion.vel.dx / sp, dy: motion.vel.dy / sp)
+                let len = max(24, min(sp * 0.12, 120))
+                guide.update(line: (pp, CGPoint(x: pp.x + d.dx * len, y: pp.y + d.dy * len)),
+                             lineAlpha: 0.35 + 0.55 * min(1, (sp - 40) / 200), trail: [])
+            } else {
+                guide.update(line: nil, trail: [])
+            }
+            return
+        }
         let p = settings.focus && touching ? (vp ?? pointer()) : pointer()
         motion.update(p, t)
         guard active else {
             if target != nil { set(nil) }
             aimed = nil
             outline.hide()
-            guide.update(line: nil, ghost: nil, ghostAlpha: 0)
+            guide.update(line: nil, trail: [])
             return
         }
         if t < scrollQuietUntil { return }   // scrolling: no outline, no fetch
@@ -807,12 +821,12 @@ final class Snap {
             }
         }
         guard let pool = pool else { return }
-        var ghost: (CGRect, CGFloat)?
+        var ghost = [(CGRect, CGFloat)]()
         if walking {
             let w = chooseWalk(pool, p, t)
             if w.walking { ghost = w.ghost } else { chooseSlow(pool, p, t) }
         } else if settings.ahead > 0, let d = motion.direction, let g = chooseFast(pool.targets, p, d) {
-            ghost = g.ghost
+            ghost = g.ghost.map { [$0] } ?? []
             lastFast = t
         } else {
             chooseSlow(pool, p, t)
@@ -840,11 +854,11 @@ final class Snap {
         if settings.jump, run != nil, touching, let tg = target, !tg.frame.contains(p), t - lastMoved > 0.15 {
             jump(to: tg, "rest")
         }
-        // The beam: where the pointer is heading, as soon as it moves, before any hop: it fades in from 40 pt/s and is
-        // full from the speed at which the highlight starts to run ahead; its length is how far ahead it looks.
+        // The beam (an arrow from the pointer along its motion) belongs to precision now; in focus mode the trail of
+        // fading outlines along the walk shows the direction. With focus off, the beam is drawn as before.
         var beam: ((CGPoint, CGPoint), CGFloat)?
         let sp = motion.speed
-        if settings.line, touching, sp > 40, settings.ahead > 0 {
+        if settings.line, !settings.focus, touching, sp > 40, settings.ahead > 0 {
             let d = motion.direction ?? CGVector(dx: motion.vel.dx / sp, dy: motion.vel.dy / sp)
             let len = max(24, min(sp * 0.12, settings.ahead))
             beam = ((p, CGPoint(x: p.x + d.dx * len, y: p.y + d.dy * len)),
@@ -855,8 +869,8 @@ final class Snap {
         } else if target == nil || !touching {
             if target == nil { outline.hide(fade: 0.1) }
         }
-        let gh = settings.ghost && touching && target != nil ? ghost : nil
-        guide.update(line: beam?.0, lineAlpha: beam?.1 ?? 0, ghost: gh?.0, ghostAlpha: gh?.1 ?? 0)
+        let trail = settings.ghost && touching && target != nil ? ghost : []
+        guide.update(line: beam?.0, lineAlpha: beam?.1 ?? 0, trail: trail)
         if !touching, Date() >= activeUntil { outline.hide() }
     }
 
@@ -864,7 +878,7 @@ final class Snap {
     /// After a jump, a small straight nudge starts one too, from the target the pointer rests on. Over editable text
     /// only a deliberate flick starts one (slow moves there place the caret), and it leaves the text for what is beyond.
     /// Returns walking false when there is no line (the slow rule then runs).
-    func chooseWalk(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) -> (walking: Bool, ghost: (CGRect, CGFloat)?) {
+    func chooseWalk(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) -> (walking: Bool, ghost: [(CGRect, CGFloat)]) {
         let inText = pool.editableAtPointer && pool.editableFrame.map { $0.contains(p) } ?? pool.editableAtPointer
         if let d = motion.direction, !inText || motion.speed >= settings.textFlick {
             lastFast = t
@@ -884,14 +898,14 @@ final class Snap {
                 startRun(from: a, dir: d, pool: pool, "nudge")
             }
         }
-        guard var r = run else { return (false, nil) }
+        guard var r = run else { return (false, []) }
         let vx = p.x - r.origin.x, vy = p.y - r.origin.y
         let s = vx * r.dir.dx + vy * r.dir.dy            // travel along the line
         let off = abs(vx * r.dir.dy - vy * r.dir.dx)     // drift off it
         if off > max(40, r.halfWidth * 2) || s < -settings.step || (settings.settle > 0 && t - lastFast > settings.settle) {
             if settings.log { say(off > max(40, r.halfWidth * 2) ? "walk: off the line" : "walk: ended") }
             run = nil
-            return (false, nil)
+            return (false, [])
         }
         if r.laneFrom != pool.when {
             r.lane = lane(pool, origin: r.origin, dir: r.dir, halfWidth: r.halfWidth, skip: r.skip)
@@ -908,15 +922,18 @@ final class Snap {
             aimed = target
         }
         run = r
-        guard !r.lane.isEmpty else { return (false, nil) }   // nothing that way (yet): the slow rule; the line stays
-        // The ghost: the next target on, stronger as the travel nears it.
-        var ghost: (CGRect, CGFloat)?
-        if k + 1 < r.lane.count {
-            let from = k >= 0 ? r.lane[k].at : 0, to = r.lane[k + 1].at
-            let progress = to > from ? max(0, min(1, (s - from) / (to - from))) : 1
-            ghost = (r.lane[k + 1].target.frame, 0.15 + 0.45 * progress)
+        guard !r.lane.isEmpty else { return (false, []) }   // nothing that way (yet): the slow rule; the line stays
+        // The trail: the next three targets on, each fainter; the first grows stronger as the travel nears it.
+        var trail = [(CGRect, CGFloat)]()
+        for j in 1...3 where k + j < r.lane.count {
+            var a: CGFloat = [0.45, 0.25, 0.12][j - 1]
+            if j == 1 {
+                let from = k >= 0 ? r.lane[k].at : 0, to = r.lane[k + 1].at
+                a += 0.25 * (to > from ? max(0, min(1, (s - from) / (to - from))) : 1)
+            }
+            trail.append((r.lane[k + j].target.frame, a))
         }
-        return (true, ghost)
+        return (true, trail)
     }
 
     func startRun(from o: CGPoint, dir d: CGVector, pool: Pool, _ why: String) {
@@ -969,12 +986,13 @@ final class Snap {
         row.sort { ($0.band, $0.f, $0.lat) < ($1.band, $1.f, $1.lat) }
         var out = [(target: Target, at: CGFloat)]()
         var prevF: CGFloat = 0, prevAt: CGFloat = 0
+        // The cost of each step falls along the walk, continuously: the next target costs a full `step`, each one after
+        // `decay` times the one before, plus the empty space crossed over `gain`. Near targets take a deliberate nudge;
+        // twenty rows down a busy list cost about step / (1 - decay) in all; a sparse line is mostly its gaps.
         for (i, e) in row.enumerated() {
             let gap = max(0, e.f - prevF) / settings.gain
-            var at = i == 0 ? min(gap, settings.step) : prevAt + max(settings.step, gap)
-            // Each target costs its step even where targets sit closer than that (adjacent rows): the highlight may fall
-            // behind the pointer, and a rest brings the pointer to it.
-            at = max(prevAt, at)
+            let stepCost = settings.step * pow(settings.decay, CGFloat(i))
+            let at = max(prevAt, i == 0 ? 0.5 * stepCost + gap : prevAt + stepCost + gap)
             out.append((e.t, at))
             prevF = e.f; prevAt = at
         }
@@ -1165,7 +1183,10 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
         if held != nil { releaseHeld(redirect: false) }
         // Focus: the remote's movement moves focus, not the pointer (snap places the pointer itself).
         if snap.focusing() {
-            snap.feed(CGFloat(e.getDoubleValueField(.mouseEventDeltaX)), CGFloat(e.getDoubleValueField(.mouseEventDeltaY)))
+            // The receiver's own movement (raw input) moves focus when it is read; else these events' deltas do.
+            if !RemoteHID.shared.live {
+                snap.feed(CGFloat(e.getDoubleValueField(.mouseEventDeltaX)), CGFloat(e.getDoubleValueField(.mouseEventDeltaY)))
+            }
             return nil
         }
         if snap.touching { snap.vp = e.location }
@@ -1217,6 +1238,7 @@ say("syndactyl-snap starting; Accessibility \(trusted ? "granted" : "not yet gra
 func begin() {
     trustedNow = true
     Recognizer.shared.warm()
+    RemoteHID.shared.start()
     guard startTap() else {
         say("cannot create the event tap; retrying in 5 s")
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { begin() }
