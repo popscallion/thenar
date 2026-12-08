@@ -50,7 +50,8 @@ void touchpad_buttons(uint16_t buttons);
  * or not; 1: flag and floor only; 0: the touch byte at "contact" or more); "keep" (how far the touch byte may then fall
  * before the touch ends; from then on, gate 2 ignores the flag). Scrolling: "step" (finger-scroll units a wheel step),
  * "circle" (edge scroll: 1 a touch landing beyond "edge" from the centre that goes round it, judged after "rimsettle"
- * readings, from "turn" milliradians; 2 any touch once it has gone "loop" milliradians round the centre; 0 off),
+ * readings, from "turn" milliradians, pointing if it slides inward more than "rimratio" tenths of its travel round or comes
+ * "rimbail" in from "edge"; 2 any touch once it has gone "loop" milliradians round the centre; 0 off),
  * "angle" (edge-scroll milliradians a step), "cx" and "cy" (the pad's centre), "invert" (1 reverses both scroll
  * directions). Dragging: "drag" (pad units the finger travels with the centre click held, before it becomes its
  * hold, for the click to become a drag; 0 off). "off" (1 turns the touchpad off). "trace" (1: a line a reading). Returns 0, or -EINVAL.

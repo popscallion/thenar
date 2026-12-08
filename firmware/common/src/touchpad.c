@@ -78,7 +78,9 @@ static int gmin = 35, gmax = 240;  /* curve 1: pixels a pad unit, in hundredths,
 static int v0 = 300, v1 = 4000;    /* curve 1: pad units a second where the gain starts and stops rising */
 static int gain = 100, accel = 0; /* curve 0: pixels a pad unit, in hundredths; and its rise */
 static int lift = 1;          /* 1: freeze while the touch byte falls (the finger lifting) */
-static int turn = 300;        /* edge scroll starts after this much turn round the centre, milliradians */
+static int turn = 300;
+static int rim_ratio = 15;    /* circle 1: tenths: inward slide over round travel beyond which a rim touch is pointing */
+static int rim_bail = 60;     /* circle 1: a rim touch coming this far in from "edge" is pointing */        /* edge scroll starts after this much turn round the centre, milliradians */
 static bool trace;
 
 /* One touch. */
@@ -256,7 +258,7 @@ static void rim_decide(float dx, float dy, float x, float y)
 	rim_tan += absf(around);
 	rim_rad += absf(along);
 	rim_angle += (int)(around * 1000 / (r > 1 ? r : 1));
-	if (r < edge - 60 || (rim_rad > 1.5f * rim_tan && rim_tan + rim_rad > 15)) {
+	if (r < edge - rim_bail || (rim_rad * 10 > rim_ratio * rim_tan && rim_tan + rim_rad > 15)) {
 		mode = POINTING;
 		tracef("rim: pointer");
 		pointer(rim_dx, rim_dy, 0);
@@ -603,7 +605,7 @@ int touchpad_set(const char *name, int value)
 		{"gain", &gain, 10, 1000}, {"accel", &accel, 0, 50}, {"lift", &lift, 0, 1},
 		{"keep", &keep_contact, 0, 255}, {"turn", &turn, 0, 6283}, {"gate", &gate, 0, 2},
 		{"soft", &soft_contact, 0, 255}, {"streak", &streak_need, 1, 20}, {"circle", &circle, 0, 2},
-		{"rimsettle", &rim_settle, 0, 20}, {"loop", &loop, 500, 12566}, {"drag", &drag, 0, 500},
+		{"rimsettle", &rim_settle, 0, 20}, {"rimratio", &rim_ratio, 5, 100}, {"rimbail", &rim_bail, 0, 400}, {"loop", &loop, 500, 12566}, {"drag", &drag, 0, 500},
 		{"floor", &floor_contact, 0, 255},
 	};
 
@@ -632,8 +634,8 @@ void touchpad_describe(char *buf, int len)
 {
 	snprintf(buf, len, "filter %d fcmin %d beta %d smooth %d curve %d gmin %d gmax %d v0 %d v1 %d gain %d accel %d "
 		 "lift %d deadzone %d gate %d floor %d soft %d streak %d contact %d keep %d step %d circle %d edge %d "
-		 "rimsettle %d turn %d loop %d angle %d cx %d cy %d invert %d drag %d off %d trace %d", filter, fcmin, beta,
+		 "rimsettle %d rimratio %d rimbail %d turn %d loop %d angle %d cx %d cy %d invert %d drag %d off %d trace %d", filter, fcmin, beta,
 		 smooth, curve, gmin, gmax, v0, v1, gain, accel, lift, deadzone, gate, floor_contact, soft_contact,
-		 streak_need, min_contact, keep_contact, step, circle, edge, rim_settle, turn, loop, angle, cx, cy, invert,
+		 streak_need, min_contact, keep_contact, step, circle, edge, rim_settle, rim_ratio, rim_bail, turn, loop, angle, cx, cy, invert,
 		 drag, off, trace);
 }
