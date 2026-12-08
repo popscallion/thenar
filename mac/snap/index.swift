@@ -126,7 +126,9 @@ func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Target], node
         if let f = f, !clipHere.isNull, !stopRoles.contains(role) || role == "AXMenuBar" {
             // In a web page every element has AXPress (Chromium, Electron), so a generic one there says nothing: only
             // real controls, links and rows count (paragraphs, code blocks and text lines were outlined otherwise).
+            // Rows and cells of a table in a web page are data, not a list to pick from (a chat's markdown tables).
             if clipHere.contains(CGPoint(x: f.midX, y: f.midY)), !(inWeb && genericRoles.contains(role)),
+               !(inWeb && (role == "AXRow" || role == "AXCell")),
                let t = candidate(e, role: role),
                !found.contains(where: { sameTarget($0, t) }) {
                 found.append(t)
@@ -228,10 +230,8 @@ func indexAt(_ p: CGPoint, maxAge: TimeInterval = indexMaxAge, wins given: [WinI
 var coveredSaid = Set<String>()     // scan queue only: covered targets already logged
 var shownCache = [String: (shown: Bool, at: Date)]()   // scan queue only: whether each target is on top at its centre,
 // and when that was asked (an answer lasts 1 s: a toast or dialog can appear without a click, touch or scroll)
-func shown(_ t: Target) -> Bool? {
-    guard let e = shownCache[shownKey(t)], Date().timeIntervalSince(e.at) < 1 else { return nil }
-    return e.shown
-}
+func shown(_ t: Target) -> Bool? { shownCache[shownKey(t)]?.shown }
+func shownAge(_ t: Target) -> TimeInterval { shownCache[shownKey(t)].map { Date().timeIntervalSince($0.at) } ?? .infinity }
 func shownKey(_ t: Target) -> String {
     "\(t.role) \(Int(t.frame.minX)),\(Int(t.frame.minY)) \(Int(t.frame.width))x\(Int(t.frame.height))"
 }
@@ -333,17 +333,20 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
         // Covered inside its own window (an overlay, a collapsed or scrolled-away part the tree still lists): ask the
         // app what is at each target's centre, nearest first, a few per fetch, and drop those answering with another.
         if !system {
-            let until = Date().addingTimeInterval(x === ix ? 0.04 : 0.01)
-            for t in mine.sorted(by: { distance(p, $0.frame) < distance(p, $1.frame) })
-            where t.role != "text" && shown(t) == nil {
+            // Checked continuously, a little each fetch: never-checked first, then the oldest answers (older than 0.5 s),
+            // nearest first; an answer is kept until checked again.
+            let until = Date().addingTimeInterval(x === ix ? 0.015 : 0.005)
+            let order = mine.filter { $0.role != "text" && shownAge($0) > 0.5 }
+                .sorted { (shown($0) == nil ? 0 : 1, distance(p, $0.frame)) < (shown($1) == nil ? 0 : 1, distance(p, $1.frame)) }
+            for t in order {
                 if Date() > until { break }
                 let v = shownAt(t, pid: x.pid) ?? true
                 shownCache[shownKey(t)] = (v, Date())
                 if !v, settings.log, coveredSaid.insert(shownKey(t)).inserted { say("covered: \(t.role) \"\(t.label)\" \(shownKey(t))") }
             }
-            // Only targets seen to be on top count: one not yet checked (the budget ran out) waits for the next fetch,
-            // so nothing under a dialog, a toast or a panel is outlined in the meantime.
-            mine = mine.filter { $0.role == "text" || shown($0) == true }
+            // A target counts unless it has been seen covered. (Counting only those seen on top left holes in a walk's
+            // line while the checks caught up, and the walk jumped over them.)
+            mine = mine.filter { shown($0) != false }
         }
         near += mine
     }
