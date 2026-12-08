@@ -27,8 +27,8 @@ a notification for each touch the board reports.
   the Mac's own trackpad stops snapping at once; another app coming forward clears the highlight.
 - Walking (`walk 1`, the default; `walk 0` goes back to the lookahead above): a fast, steady move lines up every target
   ahead along its direction, up to `far 800` points, and the pointer's travel along that line steps through them in
-  order. Each target costs at least `step 24` points of travel (never more than its own distance, so the highlight does
-  not fall behind the pointer), and empty space between targets is covered `gain 3` times faster than the pointer
+  order. Each target costs at least `step 40` points of travel (even where targets sit closer than that; the highlight may fall behind the pointer, and
+  a rest brings the pointer to it), and empty space between targets is covered `gain 3` times faster than the pointer
   moves. The line stays while the pointer keeps to it, at any speed, so a small move on or back steps one target on or
   back; drifting off it, a lift, or a fast move another way ends it.
 - Always (`always 1`, the default): while the thumb is on the touchpad something is always outlined, the nearest target
@@ -38,8 +38,8 @@ a notification for each touch the board reports.
   what is outlined.
 - Levels: a walk climbs out through containers. It first visits what lies ahead inside the smallest thing round the
   pointer (a row's own buttons), then inside the pane it scrolls in, then the window, then the rest of the screen. After
-  a jump, a straight nudge of 10 points starts a walk from the target the pointer rests on, one target a nudge. A modal
-  sheet is the outer limit: only what is in it counts. Over editable text only a flick of 400 points a second or more
+  a jump, a straight nudge of 16 points starts a walk from the target the pointer rests on, one target a nudge. A modal
+  sheet is the outer limit: only what is in it counts. Over editable text only a flick of `textflick 700` points a second or more
   starts a walk, and it skips the text's own buttons; slower moves there place the caret.
 - No outline while a scroll moves the page; the screen is read again 300 ms after it stops.
 - Lines cross windows: the menu bar, the Dock and up to two other visible windows within the walk's reach are read with

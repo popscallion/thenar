@@ -23,7 +23,7 @@
 //
 // Walking (walk 1, the default): a fast, steady move instead lines up every target ahead along its direction, up to far
 // (800) points, and the pointer's travel along that line steps through them in order: each target costs at least step
-// (24) points of travel, and the empty space between targets is covered gain (3) times faster than the pointer moves.
+// (40) points of travel, and the empty space between targets is covered gain (3) times faster than the pointer moves.
 // The line stays while the pointer keeps to it, at any speed, so a small move on or back steps one target on or back;
 // moving off it, a lift, or a fast move another way ends it. walk 0 goes back to the lookahead above.
 
@@ -45,7 +45,8 @@ struct Settings {
     var line = true
     var ghost = true
     var walk = true
-    var step: CGFloat = 24
+    var step: CGFloat = 40
+    var textFlick: CGFloat = 700
     var gain: CGFloat = 3
     var far: CGFloat = 800
     var always = true
@@ -69,6 +70,7 @@ struct Settings {
         if d.object(forKey: "gain") != nil { s.gain = CGFloat(max(0.5, min(20, d.double(forKey: "gain")))) }
         if d.object(forKey: "always") != nil { s.always = d.bool(forKey: "always") }
         if d.object(forKey: "jump") != nil { s.jump = d.bool(forKey: "jump") }
+        if d.object(forKey: "textflick") != nil { s.textFlick = CGFloat(max(100, min(5000, d.double(forKey: "textflick")))) }
         if d.object(forKey: "far") != nil { s.far = CGFloat(max(100, min(3000, d.double(forKey: "far")))) }
         return s
     }
@@ -772,18 +774,18 @@ final class Snap {
     /// Returns walking false when there is no line (the slow rule then runs).
     func chooseWalk(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) -> (walking: Bool, ghost: (CGRect, CGFloat)?) {
         let inText = pool.editableAtPointer && pool.editableFrame.map { $0.contains(p) } ?? pool.editableAtPointer
-        if let d = motion.direction, !inText || motion.speed >= 400 {
+        if let d = motion.direction, !inText || motion.speed >= settings.textFlick {
             lastFast = t
-            if let r = run, r.dir.dx * d.dx + r.dir.dy * d.dy >= cos(35 * .pi / 180) {
+            if let r = run, r.dir.dx * d.dx + r.dir.dy * d.dy >= cos(50 * .pi / 180) {   // a wobble is not a new line
                 // the same line: carry on along it
             } else {
                 startRun(from: p, dir: d, pool: pool, "flick")
             }
         } else if run == nil, let a = restAnchor, !inText {
             let vx = p.x - a.x, vy = p.y - a.y, len = hypot(vx, vy)
-            if len >= 10 {
+            if len >= 16 {
                 var d = CGVector(dx: vx / len, dy: vy / len)
-                let sinSnap = sin(20 * CGFloat.pi / 180)
+                let sinSnap = sin(35 * CGFloat.pi / 180)   // a nudge's first points wobble: snap to an axis generously
                 if abs(d.dy) <= sinSnap { d = CGVector(dx: d.dx > 0 ? 1 : -1, dy: 0) }
                 else if abs(d.dx) <= sinSnap { d = CGVector(dx: 0, dy: d.dy > 0 ? 1 : -1) }
                 lastFast = t
@@ -877,9 +879,9 @@ final class Snap {
         for (i, e) in row.enumerated() {
             let gap = max(0, e.f - prevF) / settings.gain
             var at = i == 0 ? min(gap, settings.step) : prevAt + max(settings.step, gap)
-            // Never more travel than the target's own distance (the highlight does not fall behind the pointer), but
-            // never less than the one before: the order holds.
-            if i == 0 || e.band == row[i - 1].band { at = max(prevAt, min(at, e.f)) }
+            // Each target costs its step even where targets sit closer than that (adjacent rows): the highlight may fall
+            // behind the pointer, and a rest brings the pointer to it.
+            at = max(prevAt, at)
             out.append((e.t, at))
             prevF = e.f; prevAt = at
         }

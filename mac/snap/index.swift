@@ -184,7 +184,9 @@ func indexAt(_ p: CGPoint, maxAge: TimeInterval = indexMaxAge, wins given: [WinI
     if !system {
         found = found.filter { t in
             let c = CGPoint(x: t.frame.midX, y: t.frame.midY)
-            return wins.first(where: { $0.frame.contains(c) })?.pid == w.pid
+            // Topmost by window, not by app: a sheet is a window of the same app over its page.
+            guard let top = wins.first(where: { $0.frame.contains(c) }) else { return false }
+            return top.pid == w.pid && top.frame == w.frame
         }
     }
     let ms = Date().timeIntervalSince(t0) * 1000
