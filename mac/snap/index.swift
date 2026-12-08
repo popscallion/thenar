@@ -35,9 +35,12 @@ final class Index {
     let ms: Double
     let nodes: Int
     let window: CGRect
-    init(key: String, pid: pid_t, targets: [Target], ms: Double, nodes: Int, window: CGRect) {
+    let areas: [CGRect]
+    let sheets: [CGRect]
+    init(key: String, pid: pid_t, targets: [Target], ms: Double, nodes: Int, window: CGRect, areas: [CGRect] = [],
+         sheets: [CGRect] = []) {
         self.key = key; self.pid = pid; self.targets = targets; self.built = Date(); self.ms = ms; self.nodes = nodes
-        self.window = window
+        self.window = window; self.areas = areas; self.sheets = sheets
     }
 }
 
@@ -77,6 +80,14 @@ func askForAccessibility(_ pid: pid_t, _ app: AXUIElement) {
 
 /// Walk from root, collecting visible targets. clip: what of the subtree can be on screen.
 func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Target], nodes: inout Int, deadline: Date) {
+    var areas = [CGRect](), sheets = [CGRect]()
+    collect(root, clip: clip, into: &found, nodes: &nodes, deadline: deadline, areas: &areas, sheets: &sheets)
+}
+
+/// The same, also gathering the visible frames of scroll areas (the panes a walk stays in first) and sheets (a modal
+/// sheet: only what is in it counts).
+func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Target], nodes: inout Int, deadline: Date,
+             areas: inout [CGRect], sheets: inout [CGRect]) {
     var stack: [(AXUIElement, CGRect, Int, Bool)] = [(root, clip, 0, false)]
     while let (e, c, depth, inWeb) = stack.popLast() {
         nodes += 1
@@ -86,6 +97,10 @@ func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Target], node
         let f = frameOf(e)
         var clipHere = c
         if let f = f, role == "AXScrollArea" || role == "AXWindow" || role == "AXMenu" { clipHere = c.intersection(f) }
+        if let f = f, !clipHere.isNull {
+            if role == "AXScrollArea", clipHere.width > 40, clipHere.height > 40 { areas.append(clipHere) }
+            if role == "AXSheet" { sheets.append(c.intersection(f)) }
+        }
         if let f = f, !clipHere.isNull, !stopRoles.contains(role) || role == "AXMenuBar" {
             // In a web page every element has AXPress (Chromium, Electron), so a generic one there says nothing: only
             // real controls, links and rows count (paragraphs, code blocks and text lines were outlined otherwise).
@@ -121,6 +136,7 @@ func indexAt(_ p: CGPoint, maxAge: TimeInterval = indexMaxAge, wins given: [WinI
     let t0 = Date()
     var found = [Target]()
     var nodes = 0
+    var areas = [CGRect](), sheets = [CGRect]()
     let deadline = t0.addingTimeInterval(0.4)
     if system && w.layer != 20 {
         // The menu bar: the frontmost app's menus (closed menus skipped, so this is small), plus every app's icons from
@@ -161,7 +177,8 @@ func indexAt(_ p: CGPoint, maxAge: TimeInterval = indexMaxAge, wins given: [WinI
                 return abs(f.minX - w.frame.minX) < 3 && abs(f.minY - w.frame.minY) < 3 && abs(f.width - w.frame.width) < 3
             }) { root = m }
         }
-        collect(root, clip: w.frame.intersection(onScreen), into: &found, nodes: &nodes, deadline: deadline)
+        collect(root, clip: w.frame.intersection(onScreen), into: &found, nodes: &nodes, deadline: deadline,
+                areas: &areas, sheets: &sheets)
     }
     // Visible only where this window (or, for the system, nothing ordinary) is topmost.
     if !system {
@@ -171,7 +188,10 @@ func indexAt(_ p: CGPoint, maxAge: TimeInterval = indexMaxAge, wins given: [WinI
         }
     }
     let ms = Date().timeIntervalSince(t0) * 1000
-    let ix = Index(key: key, pid: w.pid, targets: found, ms: ms, nodes: nodes, window: w.frame.intersection(onScreen))
+    // A modal sheet: only what is inside it counts.
+    if !sheets.isEmpty { found = found.filter { t in sheets.contains { $0.contains(CGPoint(x: t.frame.midX, y: t.frame.midY)) } } }
+    let ix = Index(key: key, pid: w.pid, targets: found, ms: ms, nodes: nodes, window: w.frame.intersection(onScreen),
+                   areas: areas, sheets: sheets)
     indexes[key] = ix
     if indexes.count > 40 { indexes = indexes.filter { Date().timeIntervalSince($0.value.built) < 30 } }
     if settings.log || settings.probe {
@@ -228,6 +248,8 @@ struct Pool {
     var editableAtPointer = false
     var at: CGPoint
     var when: TimeInterval
+    var editableFrame: CGRect? = nil   // the editable text under the pointer
+    var containers: [CGRect] = []      // scroll areas, windows and sheets: the levels a walk climbs through
 }
 
 func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
@@ -289,6 +311,7 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
     // What is under the pointer: editable text (a click there always lands exactly, whatever is highlighted), or text,
     // a document or an image (exact unless a target is round the pointer).
     var exact = false, editable = false
+    var editableFrame: CGRect?
     let app = AXUIElementCreateApplication(ix.pid)
     AXUIElementSetMessagingTimeout(app, 0.05)
     var e: AXUIElement?
@@ -296,7 +319,7 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
         if let role = attr(cur, kAXRoleAttribute) as? String, exactRoles.contains(role) { exact = true }
         for _ in 0..<8 {
             let role = attr(cur, kAXRoleAttribute) as? String ?? ""
-            if editableRoles.contains(role) { editable = true; break }
+            if editableRoles.contains(role) { editable = true; editableFrame = frameOf(cur); break }
             if stopRoles.contains(role) { break }
             guard let parent = attr(cur, kAXParentAttribute) else { break }
             cur = parent as! AXUIElement
@@ -306,5 +329,8 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
     if settings.probe {
         say("probe at \(Int(p.x)),\(Int(p.y)): \(ix.targets.count) indexed, \(others.count) more windows, \(near.count) near\(exact ? ", exact" : "")\(editable ? ", editable" : "")")
     }
-    return Pool(targets: near, exactAtPointer: exact, editableAtPointer: editable, at: p, when: now)
+    var containers = [CGRect]()
+    for x in [ix] + others { containers += x.areas + x.sheets + [x.window] }
+    return Pool(targets: near, exactAtPointer: exact, editableAtPointer: editable, at: p, when: now,
+                editableFrame: editableFrame, containers: containers)
 }

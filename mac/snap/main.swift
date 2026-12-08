@@ -440,6 +440,7 @@ struct Run {
     var halfWidth: CGFloat
     var lane: [(target: Target, at: CGFloat)] = []
     var laneFrom: TimeInterval = -1   // the pool the lane was read from
+    var skip: CGRect? = nil           // editable text the line leaves: its own buttons are not on it
 }
 
 // MARK: - The guide (a line to a run-ahead highlight, a ghost on the next target)
@@ -547,6 +548,7 @@ final class Snap {
     var fetching = false
     var aimed: Target?          // the target a fast move ran ahead to
     var run: Run?               // walking: the line of targets a fast move lined up
+    var restAnchor: CGPoint?    // where a jump left the pointer: a nudge from here starts a walk
     var lastScroll: TimeInterval = 0
     var scrollQuietUntil: TimeInterval = 0
     var lastMoved: TimeInterval = 0
@@ -572,6 +574,7 @@ final class Snap {
         pendingUp = nil
         aimed = nil
         run = nil
+        restAnchor = nil
         pool = nil
         set(nil)
         outline.hide(fade: 0.1)
@@ -585,6 +588,7 @@ final class Snap {
         if settings.log { say("refresh: \(why)") }
         aimed = nil
         run = nil
+        restAnchor = nil
         pool = nil
         set(nil)
         queue.async { indexDirty = true; shownCache.removeAll() }
@@ -599,6 +603,7 @@ final class Snap {
         if target != nil { set(nil) }
         aimed = nil
         run = nil
+        restAnchor = nil
         outline.hide(fade: 0.05)
         guide.update(line: nil, ghost: nil, ghostAlpha: 0)
         guard t - lastScroll > 0.2 else { return }
@@ -640,6 +645,7 @@ final class Snap {
         touching = false
         let walking = run != nil
         run = nil
+        restAnchor = nil
         activeUntil = Date().addingTimeInterval(settings.linger)
         // A lift moves the thumb: keep the target from just before it.
         let before = targetAt(at - 0.05)
@@ -657,6 +663,7 @@ final class Snap {
         run = nil
         aimed = tg
         lastP = c
+        restAnchor = c
         if settings.log { say("jump (\(why)) to \(Int(c.x)),\(Int(c.y))") }
     }
 
@@ -760,16 +767,27 @@ final class Snap {
     }
 
     /// Walking: a fast, steady move lines up the targets ahead; the pointer's travel along the line steps through them.
+    /// After a jump, a small straight nudge starts one too, from the target the pointer rests on. Over editable text
+    /// only a deliberate flick starts one (slow moves there place the caret), and it leaves the text for what is beyond.
     /// Returns walking false when there is no line (the slow rule then runs).
     func chooseWalk(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) -> (walking: Bool, ghost: (CGRect, CGFloat)?) {
-        if let d = motion.direction {
+        let inText = pool.editableAtPointer && pool.editableFrame.map { $0.contains(p) } ?? pool.editableAtPointer
+        if let d = motion.direction, !inText || motion.speed >= 400 {
             lastFast = t
             if let r = run, r.dir.dx * d.dx + r.dir.dy * d.dy >= cos(35 * .pi / 180) {
                 // the same line: carry on along it
             } else {
-                let across = target.map { abs(d.dx) >= abs(d.dy) ? $0.frame.height / 2 : $0.frame.width / 2 } ?? 0
-                run = Run(origin: p, dir: d, halfWidth: max(24, across))
-                if settings.log { say(String(format: "walk: from %d,%d toward %.2f,%.2f", Int(p.x), Int(p.y), d.dx, d.dy)) }
+                startRun(from: p, dir: d, pool: pool, "flick")
+            }
+        } else if run == nil, let a = restAnchor, !inText {
+            let vx = p.x - a.x, vy = p.y - a.y, len = hypot(vx, vy)
+            if len >= 10 {
+                var d = CGVector(dx: vx / len, dy: vy / len)
+                let sinSnap = sin(20 * CGFloat.pi / 180)
+                if abs(d.dy) <= sinSnap { d = CGVector(dx: d.dx > 0 ? 1 : -1, dy: 0) }
+                else if abs(d.dx) <= sinSnap { d = CGVector(dx: 0, dy: d.dy > 0 ? 1 : -1) }
+                lastFast = t
+                startRun(from: a, dir: d, pool: pool, "nudge")
             }
         }
         guard var r = run else { return (false, nil) }
@@ -782,7 +800,7 @@ final class Snap {
             return (false, nil)
         }
         if r.laneFrom != pool.when {
-            r.lane = lane(pool.targets, origin: r.origin, dir: r.dir, halfWidth: r.halfWidth)
+            r.lane = lane(pool, origin: r.origin, dir: r.dir, halfWidth: r.halfWidth, skip: r.skip)
             r.laneFrom = pool.when
         }
         mode = "walk"
@@ -807,11 +825,39 @@ final class Snap {
         return (true, ghost)
     }
 
+    func startRun(from o: CGPoint, dir d: CGVector, pool: Pool, _ why: String) {
+        let across = target.map { abs(d.dx) >= abs(d.dy) ? $0.frame.height / 2 : $0.frame.width / 2 } ?? 0
+        var r = Run(origin: o, dir: d, halfWidth: max(24, across))
+        // Leaving editable text: what lies inside it (its own buttons) is skipped.
+        if pool.editableAtPointer, let f = pool.editableFrame, f.contains(o) { r.skip = f }
+        run = r
+        restAnchor = nil
+        if settings.log { say(String(format: "walk (%@): from %d,%d toward %.2f,%.2f", why, Int(o.x), Int(o.y), d.dx, d.dy)) }
+    }
+
     /// The targets ahead of origin along dir, within halfWidth of the line and `far` of origin, in order, each with the
     /// pointer travel that reaches it: at least `step` more than the one before, or the gap between them over `gain`.
-    func lane(_ targets: [Target], origin o: CGPoint, dir d: CGVector, halfWidth: CGFloat) -> [(target: Target, at: CGFloat)] {
-        var row = [(t: Target, f: CGFloat, lat: CGFloat)]()
-        for tg in dedupe(targets, at: o) where !tg.frame.contains(o) {
+    /// The order climbs out through containers: first what lies ahead inside the smallest container round the origin
+    /// (a row's own buttons), then inside the next (the pane it scrolls in), then the window, then the rest of the screen.
+    func lane(_ pool: Pool, origin o: CGPoint, dir d: CGVector, halfWidth: CGFloat, skip: CGRect?) -> [(target: Target, at: CGFloat)] {
+        let targets = pool.targets
+        // The levels round the origin, smallest first: targets containing it (a row), then scroll areas, sheets, windows.
+        var levels = targets.filter { $0.frame.contains(o) }.map { $0.frame }
+        levels += pool.containers.filter { $0.contains(o) }
+        levels.sort { $0.width * $0.height < $1.width * $1.height }
+        // Candidates: the usual nesting rules, plus whatever lies inside the smallest target round the origin (a row's
+        // own buttons, which those rules drop unless the pointer is beside them).
+        var cands = dedupe(targets, at: o)
+        if let inner = targets.filter({ $0.frame.contains(o) }).min(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
+            for t in targets where !sameTarget(t, inner) && inner.frame.insetBy(dx: -1, dy: -1).contains(t.frame)
+                && !cands.contains(where: { sameTarget($0, t) }) {
+                cands.append(t)
+            }
+        }
+        var row = [(t: Target, f: CGFloat, lat: CGFloat, band: Int)]()
+        for tg in cands where !tg.frame.contains(o) {
+            let c = CGPoint(x: tg.frame.midX, y: tg.frame.midY)
+            if let sk = skip, sk.contains(c) { continue }
             var fMin = CGFloat.infinity, fMax = -CGFloat.infinity, aMin = CGFloat.infinity, aMax = -CGFloat.infinity
             for x in [tg.frame.minX, tg.frame.maxX] {
                 for y in [tg.frame.minY, tg.frame.maxY] {
@@ -822,15 +868,18 @@ final class Snap {
             }
             let lat = aMin > 0 ? aMin : (aMax < 0 ? -aMax : 0)   // 0 when the line passes through the target
             guard fMax > 0, lat <= halfWidth, fMin <= settings.far else { continue }
-            row.append((tg, max(0, fMin), lat))
+            let band = levels.firstIndex(where: { $0.contains(c) }) ?? levels.count
+            row.append((tg, max(0, fMin), lat, band))
         }
-        row.sort { $0.f != $1.f ? $0.f < $1.f : $0.lat < $1.lat }
+        row.sort { ($0.band, $0.f, $0.lat) < ($1.band, $1.f, $1.lat) }
         var out = [(target: Target, at: CGFloat)]()
         var prevF: CGFloat = 0, prevAt: CGFloat = 0
         for (i, e) in row.enumerated() {
-            let gap = (e.f - prevF) / settings.gain
-            // Never more travel than the target's own distance: the highlight does not fall behind the pointer.
-            let at = min(i == 0 ? min(gap, settings.step) : prevAt + max(settings.step, gap), e.f)
+            let gap = max(0, e.f - prevF) / settings.gain
+            var at = i == 0 ? min(gap, settings.step) : prevAt + max(settings.step, gap)
+            // Never more travel than the target's own distance (the highlight does not fall behind the pointer), but
+            // never less than the one before: the order holds.
+            if i == 0 || e.band == row[i - 1].band { at = max(prevAt, min(at, e.f)) }
             out.append((e.t, at))
             prevF = e.f; prevAt = at
         }

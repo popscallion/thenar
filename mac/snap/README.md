@@ -36,6 +36,12 @@ a notification for each touch the board reports.
   the pointer is). `always 0` goes back to snapping within `reach` only. Jump (`jump 1`): when a walk comes to rest (no
   movement for 150 ms) or the thumb lifts, the pointer moves onto the outlined target, so what is under the pointer is
   what is outlined.
+- Levels: a walk climbs out through containers. It first visits what lies ahead inside the smallest thing round the
+  pointer (a row's own buttons), then inside the pane it scrolls in, then the window, then the rest of the screen. After
+  a jump, a straight nudge of 10 points starts a walk from the target the pointer rests on, one target a nudge. A modal
+  sheet is the outer limit: only what is in it counts. Over editable text only a flick of 400 points a second or more
+  starts a walk, and it skips the text's own buttons; slower moves there place the caret.
+- No outline while a scroll moves the page; the screen is read again 300 ms after it stops.
 - Lines cross windows: the menu bar, the Dock and up to two other visible windows within the walk's reach are read with
   the window under the pointer.
 - A target is outlined only if the app finds it at its own centre (so not when an overlay or another part of the
