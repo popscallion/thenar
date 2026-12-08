@@ -209,20 +209,29 @@ func shownKey(_ t: Target) -> String {
 }
 
 /// Whether the app finds this target (or something inside it) at the target's centre; nil if it cannot say.
+/// Asks the system first (it answers with whatever is on screen there, whichever process drew it: a save panel, an
+/// extension's view), then the app; the target is shown if either answer is it or lies inside it.
+let systemWide = AXUIElementCreateSystemWide()
 func shownAt(_ t: Target, pid: pid_t) -> Bool? {
-    let app = AXUIElementCreateApplication(pid)
-    AXUIElementSetMessagingTimeout(app, 0.05)
-    var e: AXUIElement?
-    guard AXUIElementCopyElementAtPosition(app, Float(t.frame.midX), Float(t.frame.midY), &e) == .success,
-          var cur = e else { return nil }
-    for _ in 0..<10 {
-        if (attr(cur, kAXRoleAttribute) as? String) == t.role, let f = frameOf(cur),
-           abs(f.minX - t.frame.minX) < 2, abs(f.minY - t.frame.minY) < 2,
-           abs(f.width - t.frame.width) < 2, abs(f.height - t.frame.height) < 2 { return true }
-        guard let parent = attr(cur, kAXParentAttribute) else { break }
-        cur = parent as! AXUIElement
+    func matches(_ root: AXUIElement) -> Bool? {
+        AXUIElementSetMessagingTimeout(root, 0.05)
+        var e: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(root, Float(t.frame.midX), Float(t.frame.midY), &e) == .success,
+              var cur = e else { return nil }
+        for _ in 0..<10 {
+            if (attr(cur, kAXRoleAttribute) as? String) == t.role, let f = frameOf(cur),
+               abs(f.minX - t.frame.minX) < 2, abs(f.minY - t.frame.minY) < 2,
+               abs(f.width - t.frame.width) < 2, abs(f.height - t.frame.height) < 2 { return true }
+            guard let parent = attr(cur, kAXParentAttribute) else { break }
+            cur = parent as! AXUIElement
+        }
+        return false
     }
-    return false
+    let viaSystem = matches(systemWide)
+    if viaSystem == true { return true }
+    let viaApp = matches(AXUIElementCreateApplication(pid))
+    if viaApp == true { return true }
+    return viaSystem == nil && viaApp == nil ? nil : false
 }
 
 /// Nested duplicates, by the ruled rules: a generic inside any other target goes; an inner row goes; a control inside a

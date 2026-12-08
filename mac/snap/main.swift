@@ -46,7 +46,7 @@ struct Settings {
     var ghost = true
     var walk = true
     var step: CGFloat = 40
-    var textFlick: CGFloat = 700
+    var textFlick: CGFloat = 1600
     var gain: CGFloat = 3
     var far: CGFloat = 800
     var always = true
@@ -834,8 +834,7 @@ final class Snap {
     }
 
     func startRun(from o: CGPoint, dir d: CGVector, pool: Pool, _ why: String) {
-        let across = target.map { abs(d.dx) >= abs(d.dy) ? $0.frame.height / 2 : $0.frame.width / 2 } ?? 0
-        var r = Run(origin: o, dir: d, halfWidth: max(24, across))
+        var r = Run(origin: o, dir: d, halfWidth: 24)   // the line: 24 points either side (a row's width does not widen it)
         // Leaving editable text: what lies inside it (its own buttons) is skipped.
         if pool.editableAtPointer, let f = pool.editableFrame, f.contains(o) { r.skip = f }
         run = r
@@ -875,7 +874,9 @@ final class Snap {
                 }
             }
             let lat = aMin > 0 ? aMin : (aMax < 0 ? -aMax : 0)   // 0 when the line passes through the target
-            guard fMax > 0, lat <= halfWidth, fMin <= settings.far else { continue }
+            // Ahead means its centre is ahead: a button beside the origin in the same row is not on a line going down.
+            let fc = (c.x - o.x) * d.dx + (c.y - o.y) * d.dy
+            guard fc > 2, fMax > 0, lat <= halfWidth, fMin <= settings.far else { continue }
             let band = levels.firstIndex(where: { $0.contains(c) }) ?? levels.count
             row.append((tg, max(0, fMin), lat, band))
         }
