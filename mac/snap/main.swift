@@ -1007,7 +1007,15 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
         if held != nil { releaseHeld(redirect: false) }
         return e
     case .scrollWheel:
-        if snap.active { DispatchQueue.main.async { snap.scrolled() } }
+        guard snap.active else { return e }
+        // The scroll goes to the pane of the outlined target: mid-walk the pointer may still be elsewhere.
+        if snap.run != nil, let tg = snap.target, !tg.frame.contains(e.location) {   // only mid-walk: else content moving under
+            // a resting pointer would make it chase targets
+            let c = CGPoint(x: tg.frame.midX, y: tg.frame.midY)
+            e.location = c
+            DispatchQueue.main.async { snap.jump(to: tg, "scroll") }
+        }
+        DispatchQueue.main.async { snap.scrolled() }
         return e
     default:
         return e

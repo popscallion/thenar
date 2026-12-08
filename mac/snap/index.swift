@@ -272,7 +272,7 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
         // Covered inside its own window (an overlay, a collapsed or scrolled-away part the tree still lists): ask the
         // app what is at each target's centre, nearest first, a few per fetch, and drop those answering with another.
         if !system {
-            let until = Date().addingTimeInterval(x === ix ? 0.015 : 0.005)
+            let until = Date().addingTimeInterval(x === ix ? 0.04 : 0.01)
             for t in mine.sorted(by: { distance(p, $0.frame) < distance(p, $1.frame) })
             where t.role != "text" && shownCache[shownKey(t)] == nil {
                 if Date() > until { break }
@@ -280,7 +280,9 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
                 shownCache[shownKey(t)] = v
                 if !v, settings.log, coveredSaid.insert(shownKey(t)).inserted { say("covered: \(t.role) \"\(t.label)\" \(shownKey(t))") }
             }
-            mine = mine.filter { shownCache[shownKey($0)] != false }
+            // Only targets seen to be on top count: one not yet checked (the budget ran out) waits for the next fetch,
+            // so nothing under a dialog, a toast or a panel is outlined in the meantime.
+            mine = mine.filter { $0.role == "text" || shownCache[shownKey($0)] == true }
         }
         near += mine
     }
