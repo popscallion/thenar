@@ -817,6 +817,15 @@ final class Snap {
         } else {
             chooseSlow(pool, p, t)
         }
+        // Focus: vp is tethered to the outlined target while no walk runs (24 points round it), so it cannot drift off
+        // and pull focus somewhere far; going further is a nudge or a flick, from the target's centre.
+        if focusing(), run == nil, let tg = target, var v = vp {
+            let leash = tg.frame.insetBy(dx: -24, dy: -24)
+            v.x = min(max(v.x, leash.minX), leash.maxX)
+            v.y = min(max(v.y, leash.minY), leash.maxY)
+            vp = v
+            if restAnchor == nil { restAnchor = CGPoint(x: tg.frame.midX, y: tg.frame.midY) }
+        }
         // Focus: the pointer sits on the outlined target, or on vp where nothing is outlined.
         if focusing() {
             let want = target.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) } ?? p
