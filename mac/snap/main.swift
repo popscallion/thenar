@@ -50,6 +50,7 @@ struct Settings {
     var textFlick: CGFloat = 1600
     var gain: CGFloat = 6
     var far: CGFloat = 800
+    var cursorLag: Int = 20      // ms the pointer waits after the outline moves, so the two arrive on screen together
     var always = true
     var focus = true
     var focusGain: CGFloat = 1
@@ -77,6 +78,7 @@ struct Settings {
         if d.object(forKey: "always") != nil { s.always = d.bool(forKey: "always") }
         if d.object(forKey: "jump") != nil { s.jump = d.bool(forKey: "jump") }
         if d.object(forKey: "textflick") != nil { s.textFlick = CGFloat(max(100, min(5000, d.double(forKey: "textflick")))) }
+        if d.object(forKey: "cursorlag") != nil { s.cursorLag = max(0, min(200, d.integer(forKey: "cursorlag"))) }
         if d.object(forKey: "far") != nil { s.far = CGFloat(max(100, min(3000, d.double(forKey: "far")))) }
         return s
     }
@@ -566,6 +568,8 @@ final class Snap {
     var touchFrom: CGPoint?     // focus as the thumb landed: a nudge is measured from here, so drift before snap
                                 // learned of the touch (the pointer moves freely until then) does not count as one
     var lastFrameAt: TimeInterval = 0
+    var lastDir: CGVector?      // the direction of the latest walk: the pointer keeps its place across it
+    var cursorGen = 0
     // Focus (focus 1): while the thumb is on the touchpad the remote's movement moves a point of its own (vp), not the
     // pointer; the pointer is placed on the outlined target (on vp where nothing is outlined). Over editable text, and
     // with Play/Pause held (precision), the pointer moves freely and vp follows it.
@@ -736,10 +740,36 @@ final class Snap {
         }
     }
 
-    /// Move the pointer onto a target (its centre); the walk that led there ends, and the target stays outlined.
+    /// Where the pointer rests on a target: its centre along the walk's direction, and across it the pointer keeps the
+    /// place it had, as far as that lies inside the target (so walking down a column of rows of different widths, or
+    /// along a row of buttons of different heights, it does not jump from side to side).
+    func restPoint(_ tg: Target) -> CGPoint {
+        let f = tg.frame
+        let c = CGPoint(x: f.midX, y: f.midY)
+        guard let d = run?.dir ?? lastDir else { return c }
+        let prev = placed ?? pointer()
+        let inner = f.insetBy(dx: min(10, f.width / 4), dy: min(10, f.height / 4))
+        if abs(d.dy) >= abs(d.dx) {
+            return CGPoint(x: min(max(prev.x, inner.minX), inner.maxX), y: c.y)
+        }
+        return CGPoint(x: c.x, y: min(max(prev.y, inner.minY), inner.maxY))
+    }
+
+    /// Move the pointer after `cursorlag` ms: the outline's window takes a trip through the window server before it shows
+    /// in its new place, and the pointer moves at once, so without the wait the pointer is seen ahead of the outline.
+    func placeCursor(_ p: CGPoint) {
+        cursorGen += 1
+        let gen = cursorGen
+        if settings.cursorLag == 0 { moveCursor(to: p); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(settings.cursorLag)) { [weak self] in
+            if self?.cursorGen == gen { moveCursor(to: p) }
+        }
+    }
+
+    /// Move the pointer onto a target; the walk that led there ends, and the target stays outlined.
     func jump(to tg: Target, _ why: String) {
-        let c = CGPoint(x: tg.frame.midX, y: tg.frame.midY)
-        moveCursor(to: c)
+        let c = restPoint(tg)
+        placeCursor(c)
         placed = c
         if vp != nil { vp = c }
         run = nil
@@ -854,10 +884,14 @@ final class Snap {
             if restAnchor == nil { restAnchor = CGPoint(x: tg.frame.midX, y: tg.frame.midY) }
         }
         // Focus: the pointer sits on the outlined target, or on vp where nothing is outlined.
+        var cursorTo: CGPoint?
         if focusing() {
-            let want = target.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) } ?? p
+            // A target already rested on keeps its point (restPoint depends on where the pointer was before it).
+            let want: CGPoint
+            if let tg = target, let pl = placed, tg.frame.contains(pl) { want = pl }
+            else { want = target.map { restPoint($0) } ?? p }
             if placed.map({ hypot($0.x - want.x, $0.y - want.y) > 1 }) ?? true {
-                moveCursor(to: want)
+                cursorTo = want
                 placed = want
             }
         }
@@ -884,6 +918,7 @@ final class Snap {
         }
         let trail = settings.ghost && touching && target != nil ? ghost : []
         guide.update(line: beam?.0, lineAlpha: beam?.1 ?? 0, trail: trail)
+        if let c = cursorTo { placeCursor(c) }   // after the outline has been told where to go
         if !touching, Date() >= activeUntil { outline.hide() }
     }
 
@@ -955,6 +990,7 @@ final class Snap {
         // Leaving editable text: what lies inside it (its own buttons) is skipped.
         if pool.editableAtPointer, let f = pool.editableFrame, f.contains(o) { r.skip = f }
         run = r
+        lastDir = d
         restAnchor = nil
         if settings.log { say(String(format: "walk (%@): from %d,%d toward %.2f,%.2f", why, Int(o.x), Int(o.y), d.dx, d.dy)) }
     }
