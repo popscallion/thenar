@@ -141,6 +141,7 @@ struct Target {
     var role: String
     var label: String
     var kind: Kind
+    var element: AXUIElement? = nil   // the node it was read from (none for recognised text)
 }
 
 func sameTarget(_ a: Target?, _ b: Target?) -> Bool {
@@ -192,7 +193,7 @@ func candidateCore(_ e: AXUIElement, role: String) -> Target? {
         // outlined and a click lands exactly (chooseSlow, clickTarget).
         guard let f = frameOf(e), f.width <= 1600, f.height <= 700 else { whyNot = "too big"; return nil }
         whyNot = "ok"
-        return Target(frame: f, role: role, label: labelOf(e), kind: .control)
+        return Target(frame: f, role: role, label: labelOf(e), kind: .control, element: e)
     } else if controlRoles.contains(role) {
         kind = .control
     } else if rowRoles.contains(role) {
@@ -212,7 +213,7 @@ func candidateCore(_ e: AXUIElement, role: String) -> Target? {
     case .generic: if f.width > 600 || f.height > 120 { whyNot = "too big"; return nil }
     }
     whyNot = "ok"
-    return Target(frame: f, role: role, label: labelOf(e), kind: kind)
+    return Target(frame: f, role: role, label: labelOf(e), kind: kind, element: e)
 }
 
 /// What should be hit-tested at a point: the system-wide element over the menu bar and the Dock (their items are not
@@ -464,6 +465,7 @@ struct Run {
     var lane: [(target: Target, at: CGFloat)] = []
     var laneFrom: TimeInterval = -1   // the pool the lane was read from
     var skip: CGRect? = nil           // editable text the line leaves: its own buttons are not on it
+    var shift = CGVector.zero         // where focus was when the line began, less its origin: travel counts from there
 }
 
 // MARK: - The guide (a line to a run-ahead highlight, a ghost on the next target)
@@ -980,7 +982,7 @@ final class Snap {
             }
         }
         guard var r = run else { return (false, []) }
-        let vx = p.x - r.origin.x, vy = p.y - r.origin.y
+        let vx = p.x - r.shift.dx - r.origin.x, vy = p.y - r.shift.dy - r.origin.y
         let s = vx * r.dir.dx + vy * r.dir.dy            // travel along the line
         let off = abs(vx * r.dir.dy - vy * r.dir.dx)     // drift off it
         if off > max(40, r.halfWidth * 2) || s < -settings.step || (settings.settle > 0 && t - lastFast > settings.settle) {
@@ -1017,14 +1019,26 @@ final class Snap {
         return (true, trail)
     }
 
-    func startRun(from o: CGPoint, dir d: CGVector, pool: Pool, _ why: String) {
+    func startRun(from p: CGPoint, dir d: CGVector, pool: Pool, _ why: String) {
+        // The line starts from the target the outline is on, not from where focus wandered while the direction was
+        // still being read: on a top row 8 points below the menu bar, that wander alone put a sideways line in the
+        // menu bar. Focus's own place inside the target is kept (clamped inside it), and travel counts from where it is.
+        var o = p
+        if let tg = target {
+            let f = tg.frame, inner = f.insetBy(dx: min(10, f.width / 4), dy: min(10, f.height / 4))
+            o = CGPoint(x: min(max(p.x, inner.minX), inner.maxX), y: min(max(p.y, inner.minY), inner.maxY))
+        }
         var r = Run(origin: o, dir: d, halfWidth: 24)   // the line: 24 points either side (a row's width does not widen it)
+        r.shift = CGVector(dx: p.x - o.x, dy: p.y - o.y)
         // Leaving editable text: what lies inside it (its own buttons) is skipped.
         if pool.editableAtPointer, let f = pool.editableFrame, f.contains(o) { r.skip = f }
         run = r
         lastDir = d
         restAnchor = nil
-        if settings.log { say(String(format: "walk (%@): from %d,%d toward %.2f,%.2f", why, Int(o.x), Int(o.y), d.dx, d.dy)) }
+        if settings.log {
+            say(String(format: "walk (%@): from %d,%d toward %.2f,%.2f", why, Int(o.x), Int(o.y), d.dx, d.dy)
+                + (r.shift.dx != 0 || r.shift.dy != 0 ? String(format: " (focus at %d,%d)", Int(p.x), Int(p.y)) : ""))
+        }
     }
 
     /// The targets ahead of origin along dir, within halfWidth of the line and `far` of origin, in order, each with the

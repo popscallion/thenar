@@ -256,12 +256,22 @@ func shownAt(_ t: Target, pid: pid_t) -> Bool? {
         seen.append("pid \(hitPid) \((attr(cur, kAXRoleAttribute) as? String) ?? "?")")
         // snap's own outline and trail lie over the targets they mark: they never cover anything.
         if hitPid == ownPid { return nil }
+        let hit = cur
         for _ in 0..<10 {
             if (attr(cur, kAXRoleAttribute) as? String) == t.role, let f = frameOf(cur),
                abs(f.minX - t.frame.minX) < 2, abs(f.minY - t.frame.minY) < 2,
                abs(f.width - t.frame.width) < 2, abs(f.height - t.frame.height) < 2 { return true }
             guard let parent = attr(cur, kAXParentAttribute) else { break }
             cur = parent as! AXUIElement
+        }
+        // A hit on something that holds the target (its row, its pane: Chromium answers a container while its own
+        // hit test has not caught up) is nothing in front of it.
+        if var up = t.element {
+            for _ in 0..<12 {
+                guard let parent = attr(up, kAXParentAttribute) else { break }
+                up = parent as! AXUIElement
+                if CFEqual(up, hit) { return true }
+            }
         }
         return false
     }
