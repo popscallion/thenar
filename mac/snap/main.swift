@@ -420,7 +420,8 @@ struct Motion {
     let tau = 0.06                          // smoothing time constant, seconds
     let fastSpeed: CGFloat = 120            // points per second
     let maxSpread: CGFloat = 35             // degrees over the last 100 ms
-    let axisSnap: CGFloat = 20              // degrees: within this of an axis, the move counts as straight
+    let axisSnap: CGFloat = 30              // degrees: within this of an axis, the move counts as straight (20 until
+                                            // 2026-12-09: 81 of 398 flicks fell at 20 to 30, a cluster just past it)
 
     var speed: CGFloat { (vel.dx * vel.dx + vel.dy * vel.dy).squareRoot() }
 

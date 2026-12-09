@@ -547,7 +547,7 @@ SHELL_CMD_ARG_REGISTER(stitch, NULL, "One dictation past the 60 s limit: stitch 
 
 static int cmd_touch(const struct shell *sh, size_t argc, char **argv)
 {
-	char tuning[320];
+	char tuning[448];
 
 	if (argc == 3 && touchpad_set(argv[1], (int)strtol(argv[2], NULL, 10)) != 0) {
 		shell_error(sh, "no such setting, or out of range: %s %s", argv[1], argv[2]);

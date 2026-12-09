@@ -468,7 +468,7 @@ static void start_advertising(struct k_work *work)
  */
 static void touch_command(const char *arg)
 {
-	char tuning[320];
+	char tuning[448];
 	char name[12];
 	int value;
 
