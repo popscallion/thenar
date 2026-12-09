@@ -97,6 +97,13 @@ enum mode { POINTING, RIM_UNDECIDED, CIRCLING };
 static enum mode mode;
 static float rim_dx, rim_dy;   /* movement held back while a rim touch is undecided */
 static float owe_dx, owe_dy;   /* held-back movement still to send, a share each reading, not in one jump */
+static float bend_ax, bend_ay; /* the point the last heading was taken from */
+static float bend_hx, bend_hy; /* that heading (a segment of at least BEND_SEG units), 0 until there is one */
+static int rim_bend;          /* how far the heading of the movement has turned, milliradians (a circle turns its
+			       * heading as far as it goes round the centre; a straight swipe near the rim does not) */
+static int bend = 50;         /* percent: a circle's heading must turn at least this share of its turn round the centre */
+static int rim_wait = 250;    /* ms: a rim touch still undecided this long after landing, having moved, is pointing */
+#define BEND_SEG 6.0f
 static float rim_tan, rim_rad; /* its travel round the centre and toward or away from it */
 static int rim_angle;         /* its turn, milliradians */
 static int rim_seen;          /* readings judged so far */
@@ -262,16 +269,38 @@ static void rim_decide(float dx, float dy, float x, float y)
 	rim_tan += absf(around);
 	rim_rad += absf(along);
 	rim_angle += (int)(around * 1000 / (r > 1 ? r : 1));
-	if (r < edge - rim_bail || (rim_rad * 10 > rim_ratio * rim_tan && rim_tan + rim_rad > 15)) {
+	/* The heading's turn, from segments of BEND_SEG units (shorter ones are mostly noise): the angle between two
+	 * successive segments, small enough that cross / (|a| |b|) stands for it.
+	 */
+	float sx = x - bend_ax, sy = y - bend_ay, sl = speed2(sx, sy);
+
+	if (sl >= BEND_SEG) {
+		float hl = speed2(bend_hx, bend_hy);
+
+		if (hl > 0) {
+			float c = (bend_hx * sy - bend_hy * sx) / (hl * sl);
+
+			rim_bend += (int)(CLAMP(c, -1.0f, 1.0f) * 1000);
+		}
+		bend_hx = sx;
+		bend_hy = sy;
+		bend_ax = x;
+		bend_ay = y;
+	}
+	bool turning = (long)rim_bend * rim_angle > 0 && abs(rim_bend) * 100 >= bend * abs(rim_angle);
+	bool waited = k_uptime_get() - touch_t0 > rim_wait && rim_tan + rim_rad > 8;
+
+	if (r < edge - rim_bail || (rim_rad * 10 > rim_ratio * rim_tan && rim_tan + rim_rad > 15) ||
+	    (waited && !(abs(rim_angle) >= turn && turning))) {
 		mode = POINTING;
-		tracef("rim: pointer");
+		tracef("rim: pointer%s", waited ? " (waited)" : "");
 		owe_dx = rim_dx; /* sent over the next readings (see release_owed), so it reads as the move it was */
 		owe_dy = rim_dy;
-	} else if (abs(rim_angle) >= turn && rim_tan > 2 * rim_rad) {
+	} else if (abs(rim_angle) >= turn && rim_tan > 2 * rim_rad && turning) {
 		mode = CIRCLING;
-		tracef("rim: circle");
+		tracef("rim: circle (bend %d)", rim_bend);
 	} else {
-		tracef("rim ? t%d r%d a%d", (int)rim_tan, (int)rim_rad, rim_angle);
+		tracef("rim ? t%d r%d a%d b%d", (int)rim_tan, (int)rim_rad, rim_angle, rim_bend);
 	}
 }
 
@@ -424,6 +453,10 @@ static void handle(const struct frame *f)
 		mode = circle == 1 && ex * ex + ey * ey > edge * edge ? RIM_UNDECIDED : POINTING;
 		rim_dx = rim_dy = rim_tan = rim_rad = 0;
 		owe_dx = owe_dy = 0;
+		bend_ax = f->x;
+		bend_ay = f->y;
+		bend_hx = bend_hy = 0;
+		rim_bend = 0;
 		rim_angle = rim_seen = loop_angle = 0;
 		tracef("land c%u x%d y%d%s", f->contact, f->x, f->y, mode == RIM_UNDECIDED ? " rim" : "");
 		fx = last_fx = raw_x = good_x = f->x;
@@ -643,7 +676,7 @@ int touchpad_set(const char *name, int value)
 		{"gain", &gain, 10, 1000}, {"accel", &accel, 0, 50}, {"lift", &lift, 0, 1},
 		{"keep", &keep_contact, 0, 255}, {"turn", &turn, 0, 6283}, {"gate", &gate, 0, 2},
 		{"soft", &soft_contact, 0, 255}, {"streak", &streak_need, 1, 20}, {"circle", &circle, 0, 2},
-		{"rimsettle", &rim_settle, 0, 20}, {"rimratio", &rim_ratio, 5, 100}, {"rimbail", &rim_bail, 0, 400}, {"loop", &loop, 500, 12566}, {"drag", &drag, 0, 500}, {"rejoin", &rejoin, 41, 1000},
+		{"rimsettle", &rim_settle, 0, 20}, {"rimratio", &rim_ratio, 5, 100}, {"rimbail", &rim_bail, 0, 400}, {"loop", &loop, 500, 12566}, {"drag", &drag, 0, 500}, {"rejoin", &rejoin, 41, 1000}, {"bend", &bend, 0, 150}, {"rimwait", &rim_wait, 50, 5000},
 		{"floor", &floor_contact, 0, 255},
 	};
 
@@ -672,8 +705,8 @@ void touchpad_describe(char *buf, int len)
 {
 	snprintf(buf, len, "filter %d fcmin %d beta %d smooth %d curve %d gmin %d gmax %d v0 %d v1 %d gain %d accel %d "
 		 "lift %d deadzone %d gate %d floor %d soft %d streak %d contact %d keep %d step %d circle %d edge %d "
-		 "rimsettle %d rimratio %d rimbail %d turn %d loop %d angle %d cx %d cy %d invert %d drag %d rejoin %d off %d trace %d", filter, fcmin, beta,
+		 "rimsettle %d rimratio %d rimbail %d turn %d loop %d angle %d cx %d cy %d invert %d drag %d rejoin %d bend %d rimwait %d off %d trace %d", filter, fcmin, beta,
 		 smooth, curve, gmin, gmax, v0, v1, gain, accel, lift, deadzone, gate, floor_contact, soft_contact,
 		 streak_need, min_contact, keep_contact, step, circle, edge, rim_settle, rim_ratio, rim_bail, turn, loop, angle, cx, cy, invert,
-		 drag, rejoin, off, trace);
+		 drag, rejoin, bend, rim_wait, off, trace);
 }

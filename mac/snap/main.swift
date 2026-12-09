@@ -50,6 +50,9 @@ struct Settings {
     var textFlick: CGFloat = 1600
     var gain: CGFloat = 6
     var far: CGFloat = 800
+    var rest: CGFloat = 80       // points: with nothing interactive this near, focus rests where it is (no outline)
+    var leave: CGFloat = 1       // steps of extra travel to leave a container (a pane, the window) on a walk
+    var turnMs: Int = 80         // ms a new direction must hold before it starts a new line mid-walk
     var cursorLag: Int = 20      // ms the pointer waits after the outline moves, so the two arrive on screen together
     var always = true
     var focus = true
@@ -78,6 +81,9 @@ struct Settings {
         if d.object(forKey: "always") != nil { s.always = d.bool(forKey: "always") }
         if d.object(forKey: "jump") != nil { s.jump = d.bool(forKey: "jump") }
         if d.object(forKey: "textflick") != nil { s.textFlick = CGFloat(max(100, min(5000, d.double(forKey: "textflick")))) }
+        if d.object(forKey: "rest") != nil { s.rest = CGFloat(max(10, min(1000, d.double(forKey: "rest")))) }
+        if d.object(forKey: "leave") != nil { s.leave = CGFloat(max(0, min(10, d.double(forKey: "leave")))) }
+        if d.object(forKey: "turnms") != nil { s.turnMs = max(0, min(500, d.integer(forKey: "turnms"))) }
         if d.object(forKey: "cursorlag") != nil { s.cursorLag = max(0, min(200, d.integer(forKey: "cursorlag"))) }
         if d.object(forKey: "far") != nil { s.far = CGFloat(max(100, min(3000, d.double(forKey: "far")))) }
         return s
@@ -570,6 +576,8 @@ final class Snap {
     var lastFrameAt: TimeInterval = 0
     var lastDir: CGVector?      // the direction of the latest walk: the pointer keeps its place across it
     var cursorGen = 0
+    var turnDir: CGVector?      // a direction differing from the walk's, and since when it has held
+    var turnSince: TimeInterval = 0
     // Focus (focus 1): while the thumb is on the touchpad the remote's movement moves a point of its own (vp), not the
     // pointer; the pointer is placed on the outlined target (on vp where nothing is outlined). Over editable text, and
     // with Play/Pause held (precision), the pointer moves freely and vp follows it.
@@ -931,7 +939,16 @@ final class Snap {
         if let d = motion.direction, !inText || motion.speed >= settings.textFlick {
             lastFast = t
             if let r = run, r.dir.dx * d.dx + r.dir.dy * d.dy >= cos(50 * .pi / 180) {   // a wobble is not a new line
-                // the same line: carry on along it
+                turnDir = nil   // the same line: carry on along it
+            } else if run != nil {
+                // Another direction mid-walk starts a new line only once it has held for `turnms`: a brief wobble
+                // while walking along a row does not turn the walk up into the menu bar.
+                if let td = turnDir, td.dx * d.dx + td.dy * d.dy >= cos(30 * .pi / 180) {
+                    if t - turnSince >= Double(settings.turnMs) / 1000 { turnDir = nil; startRun(from: p, dir: d, pool: pool, "flick") }
+                } else {
+                    turnDir = d
+                    turnSince = t
+                }
             } else {
                 startRun(from: p, dir: d, pool: pool, "flick")
             }
@@ -1036,15 +1053,19 @@ final class Snap {
         row.sort { ($0.band, $0.f, $0.lat) < ($1.band, $1.f, $1.lat) }
         var out = [(target: Target, at: CGFloat)]()
         var prevF: CGFloat = 0, prevAt: CGFloat = 0
+        var prevBand = row.first?.band ?? 0
         // The cost of each step falls along the walk, continuously: the next target costs a full `step`, each one after
         // `decay` times the one before, plus the empty space crossed over `gain`. Near targets take a deliberate nudge;
         // twenty rows down a busy list cost about step / (1 - decay) in all; a sparse line is mostly its gaps.
         for (i, e) in row.enumerated() {
             let gap = max(0, e.f - prevF) / settings.gain
             let stepCost = settings.step * pow(settings.decay, CGFloat(i))
-            let at = max(prevAt, i == 0 ? 0.5 * stepCost + gap : prevAt + stepCost + gap)
+            // Leaving a container (the pane for the window, the window for the menu bar or another window) costs
+            // `leave` steps more for each level climbed, so going on past an edge is a deliberate push.
+            let climb = CGFloat(max(0, e.band - prevBand)) * settings.leave * settings.step
+            let at = max(prevAt, i == 0 ? 0.5 * stepCost + gap + climb : prevAt + stepCost + gap + climb)
             out.append((e.t, at))
-            prevF = e.f; prevAt = at
+            prevF = e.f; prevAt = at; prevBand = max(prevBand, e.band)
         }
         return out
     }
@@ -1105,7 +1126,7 @@ final class Snap {
     func chooseSlow(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) {
         mode = "slow"
         let kept = dedupe(pool.targets, at: p)
-        let keepFor = settings.always ? settings.far : max(settings.ahead, settings.reach)
+        let keepFor = settings.always ? max(settings.reach, settings.rest) : max(settings.ahead, settings.reach)
         if let a = aimed, !pool.editableAtPointer, kept.contains(where: { sameTarget($0, a) }), distance(p, a.frame) <= keepFor,
            settings.settle == 0 || t - lastFast < settings.settle,
            !kept.contains(where: { $0.frame.contains(p) && !sameTarget($0, a) }) {
@@ -1119,7 +1140,9 @@ final class Snap {
         }
         // Always: the nearest target within 400 points, over text, documents and images too (only editable text is
         // exact); otherwise within reach, and exact over text, documents and images.
-        let limit = settings.always ? max(settings.reach, 400) : settings.reach
+        // With nothing interactive within `rest`, focus rests where it is, unoutlined (a chat, a document: a place to
+        // put the pointer before scrolling).
+        let limit = settings.always ? max(settings.reach, settings.rest) : settings.reach
         let near = kept.filter { distance(p, $0.frame) <= limit }.map { ($0, score($0, p)) }.sorted { $0.1 < $1.1 }
         if near.isEmpty || (!settings.always && pool.exactAtPointer && !near.contains(where: { $0.0.frame.contains(p) })) {
             set(nil)
