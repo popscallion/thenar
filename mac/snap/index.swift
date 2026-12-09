@@ -240,12 +240,22 @@ func shownKey(_ t: Target) -> String {
 /// Asks the system first (it answers with whatever is on screen there, whichever process drew it: a save panel, an
 /// extension's view), then the app; the target is shown if either answer is it or lies inside it.
 let systemWide = AXUIElementCreateSystemWide()
+/// What the last check saw (for the "covered" log line): each hit test's owner and role, or its error.
+var lastHitSeen = ""
+let ownPid = ProcessInfo.processInfo.processIdentifier
+
 func shownAt(_ t: Target, pid: pid_t) -> Bool? {
+    var seen = [String]()
     func matches(_ root: AXUIElement) -> Bool? {
         AXUIElementSetMessagingTimeout(root, 0.05)
         var e: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(root, Float(t.frame.midX), Float(t.frame.midY), &e) == .success,
-              var cur = e else { return nil }
+        let r = AXUIElementCopyElementAtPosition(root, Float(t.frame.midX), Float(t.frame.midY), &e)
+        guard r == .success, var cur = e else { seen.append("error \(r.rawValue)"); return nil }
+        var hitPid: pid_t = 0
+        AXUIElementGetPid(cur, &hitPid)
+        seen.append("pid \(hitPid) \((attr(cur, kAXRoleAttribute) as? String) ?? "?")")
+        // snap's own outline and trail lie over the targets they mark: they never cover anything.
+        if hitPid == ownPid { return nil }
         for _ in 0..<10 {
             if (attr(cur, kAXRoleAttribute) as? String) == t.role, let f = frameOf(cur),
                abs(f.minX - t.frame.minX) < 2, abs(f.minY - t.frame.minY) < 2,
@@ -259,6 +269,7 @@ func shownAt(_ t: Target, pid: pid_t) -> Bool? {
     if viaSystem == true { return true }
     let viaApp = matches(AXUIElementCreateApplication(pid))
     if viaApp == true { return true }
+    lastHitSeen = "system: " + (seen.first ?? "-") + "; app: " + (seen.count > 1 ? seen[1] : "-")
     return viaSystem == nil && viaApp == nil ? nil : false
 }
 
@@ -342,7 +353,7 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
                 if Date() > until { break }
                 let v = shownAt(t, pid: x.pid) ?? true
                 shownCache[shownKey(t)] = (v, Date())
-                if !v, settings.log, coveredSaid.insert(shownKey(t)).inserted { say("covered: \(t.role) \"\(t.label)\" \(shownKey(t))") }
+                if !v, settings.log, coveredSaid.insert(shownKey(t)).inserted { say("covered: \(t.role) \"\(t.label)\" \(shownKey(t)) (\(lastHitSeen))") }
             }
             // A target counts unless it has been seen covered. (Counting only those seen on top left holes in a walk's
             // line while the checks caught up, and the walk jumped over them.)

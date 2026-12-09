@@ -578,6 +578,8 @@ final class Snap {
     var cursorGen = 0
     var turnDir: CGVector?      // a direction differing from the walk's, and since when it has held
     var turnSince: TimeInterval = 0
+    var placedAt: TimeInterval = 0
+    var awayLogged: TimeInterval = 0
     // Focus (focus 1): while the thumb is on the touchpad the remote's movement moves a point of its own (vp), not the
     // pointer; the pointer is placed on the outlined target (on vp where nothing is outlined). Over editable text, and
     // with Play/Pause held (precision), the pointer moves freely and vp follows it.
@@ -779,6 +781,7 @@ final class Snap {
         let c = restPoint(tg)
         placeCursor(c)
         placed = c
+        placedAt = now()
         if vp != nil { vp = c }
         run = nil
         aimed = tg
@@ -893,6 +896,17 @@ final class Snap {
         }
         // Focus: the pointer sits on the outlined target, or on vp where nothing is outlined.
         var cursorTo: CGPoint?
+        // The pointer should be where snap last put it; log when it is found elsewhere while focus is held (a flash
+        // of the pointer away from focus, and back, has been seen: this says when, how far, and with what pending).
+        if focusing(), let pl = placed, t - placedAt > Double(settings.cursorLag) / 1000 + 0.03 {
+            let now = pointer()
+            let off = hypot(now.x - pl.x, now.y - pl.y)
+            if off > 15, settings.log, t - awayLogged > 0.1 {
+                awayLogged = t
+                say(String(format: "pointer away from focus: %.0f,%.0f (%.0f pt off; run %@)", now.x - pl.x, now.y - pl.y,
+                           off, run == nil ? "none" : "on"))
+            }
+        }
         if focusing() {
             // A target already rested on keeps its point (restPoint depends on where the pointer was before it).
             let want: CGPoint
@@ -901,6 +915,7 @@ final class Snap {
             if placed.map({ hypot($0.x - want.x, $0.y - want.y) > 1 }) ?? true {
                 cursorTo = want
                 placed = want
+                placedAt = t
             }
         }
         // At rest after a walk: the pointer jumps onto the target, so what is under it is what is outlined.
