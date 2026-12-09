@@ -64,6 +64,9 @@ static int rim_settle = 3;    /* circle 1: readings after landing not judged (a 
 static int loop = 4712;       /* circle 2: the turn that makes a touch a scroll (4712: three quarters of a circle) */
 static int deadzone = 0;      /* pointer travel, in pad units, that must add up before the pointer moves */
 static int keep_contact = 8;  /* once touching, the touch byte may fall to this before the touch ends */
+static int rejoin = 150;      /* ms: a gap in the readings shorter than this (a radio gap, or a light finger dipping out
+			       * for a moment) continues the same touch, with its scroll-or-point decision kept; one
+			       * touch was measured split into 33 by gaps of under 150 ms */
 static int gate = 2;          /* 2: hover bit clear at "floor", or "soft" held "streak" readings; 1: bit and floor only;
 			       * 0: "contact" alone */
 static int soft_contact = 8;  /* gate 2: a touch byte held this high starts a touch even with the hover bit set */
@@ -93,6 +96,7 @@ static int frames;
 enum mode { POINTING, RIM_UNDECIDED, CIRCLING };
 static enum mode mode;
 static float rim_dx, rim_dy;   /* movement held back while a rim touch is undecided */
+static float owe_dx, owe_dy;   /* held-back movement still to send, a share each reading, not in one jump */
 static float rim_tan, rim_rad; /* its travel round the centre and toward or away from it */
 static int rim_angle;         /* its turn, milliradians */
 static int rim_seen;          /* readings judged so far */
@@ -261,7 +265,8 @@ static void rim_decide(float dx, float dy, float x, float y)
 	if (r < edge - rim_bail || (rim_rad * 10 > rim_ratio * rim_tan && rim_tan + rim_rad > 15)) {
 		mode = POINTING;
 		tracef("rim: pointer");
-		pointer(rim_dx, rim_dy, 0);
+		owe_dx = rim_dx; /* sent over the next readings (see release_owed), so it reads as the move it was */
+		owe_dy = rim_dy;
 	} else if (abs(rim_angle) >= turn && rim_tan > 2 * rim_rad) {
 		mode = CIRCLING;
 		tracef("rim: circle");
@@ -360,18 +365,48 @@ static void flush_lag(void)
 	last_fy = fy = good_y;
 }
 
+/* Held-back movement from an undecided rim touch: a quarter of what is left (at least 2 units) each reading. */
+static void release_owed(float *dx, float *dy)
+{
+	float ax = absf(owe_dx), ay = absf(owe_dy);
+
+	if (ax + ay < 0.5f) {
+		owe_dx = owe_dy = 0;
+		return;
+	}
+	float share = MAX(0.25f, 2.0f / MAX(ax + ay, 2.0f));
+
+	share = MIN(share, 1.0f);
+	*dx += owe_dx * share;
+	*dy += owe_dy * share;
+	owe_dx -= owe_dx * share;
+	owe_dy -= owe_dy * share;
+}
+
 static void handle(const struct frame *f)
 {
-	bool new_touch = !touching || f->at - last_at > LIFT_MS;
+	bool new_touch = !touching;
 	float dt, dx, dy, speed;
 
+	if (touching && f->at - last_at > LIFT_MS) {
+		/* A gap shorter than `rejoin` (the touch has not ended): the same touch. Its decision, settle frames and
+		 * dead zone stay; only the position is taken afresh, so the gap's travel does not arrive as one jump.
+		 */
+		tracef("rejoin after %d ms", (int)(f->at - last_at));
+		fx = last_fx = raw_x = good_x = f->x;
+		fy = last_fy = raw_y = good_y = f->y;
+		vx = vy = 0;
+		falling = false;
+		flushed = false;
+		last_count = f->count;
+		last_contact = f->contact;
+		last_at = f->at;
+		k_work_reschedule(&end_work, K_MSEC(rejoin + 5));
+		return;
+	}
 	if (new_touch) {
 		int ex = f->x - cx, ey = f->y - cy;
 
-		if (touching) {
-			flush_lag(); /* the last touch ended with no lift seen: send what the smoothing still held */
-			touch_report();
-		}
 		touching = true;
 		touch_t0 = f->at;
 		if (out && out->touch_start) {
@@ -388,6 +423,7 @@ static void handle(const struct frame *f)
 		pointer_live = false;
 		mode = circle == 1 && ex * ex + ey * ey > edge * edge ? RIM_UNDECIDED : POINTING;
 		rim_dx = rim_dy = rim_tan = rim_rad = 0;
+		owe_dx = owe_dy = 0;
 		rim_angle = rim_seen = loop_angle = 0;
 		tracef("land c%u x%d y%d%s", f->contact, f->x, f->y, mode == RIM_UNDECIDED ? " rim" : "");
 		fx = last_fx = raw_x = good_x = f->x;
@@ -463,6 +499,7 @@ static void handle(const struct frame *f)
 	} else if (mode == CIRCLING) {
 		edge_scroll((int)last_fx, (int)last_fy, (int)fx, (int)fy);
 	} else {
+		release_owed(&dx, &dy);
 		pointer(dx, dy, speed);
 		if (circle == 2) {
 			/* Any touch that keeps going round the centre becomes a scroll: pointing almost never loops that far. */
@@ -485,7 +522,7 @@ static void handle(const struct frame *f)
 	last_count = f->count;
 	last_contact = f->contact;
 	last_at = f->at;
-	k_work_reschedule(&end_work, K_MSEC(LIFT_MS + 5));
+	k_work_reschedule(&end_work, K_MSEC(rejoin + 5));
 }
 
 /* No reading for LIFT_MS: the touch has ended; send what the smoothing still held, at once rather than at the next
@@ -494,7 +531,7 @@ static void handle(const struct frame *f)
 static void touch_end(struct k_work *work)
 {
 	ARG_UNUSED(work);
-	if (touching && k_uptime_get() - last_at >= LIFT_MS) {
+	if (touching && k_uptime_get() - last_at >= rejoin) {
 		flush_lag();
 		touching = false;
 		touch_report();
@@ -538,8 +575,9 @@ void touchpad_frame(const uint8_t *data, uint16_t len)
 	static int streak;
 	int64_t now = k_uptime_get();
 
-	if (now - last_seen > LIFT_MS) {
-		tracking = false; /* no reading at all for LIFT_MS: the finger has gone */
+	if (now - last_seen > rejoin) {
+		tracking = false; /* no reading at all for `rejoin`: the finger has gone (a shorter gap keeps the touch's
+				   * looser keep_contact threshold, so a light finger is not lost to a radio gap) */
 		streak = 0;
 	}
 	last_seen = now;
@@ -605,7 +643,7 @@ int touchpad_set(const char *name, int value)
 		{"gain", &gain, 10, 1000}, {"accel", &accel, 0, 50}, {"lift", &lift, 0, 1},
 		{"keep", &keep_contact, 0, 255}, {"turn", &turn, 0, 6283}, {"gate", &gate, 0, 2},
 		{"soft", &soft_contact, 0, 255}, {"streak", &streak_need, 1, 20}, {"circle", &circle, 0, 2},
-		{"rimsettle", &rim_settle, 0, 20}, {"rimratio", &rim_ratio, 5, 100}, {"rimbail", &rim_bail, 0, 400}, {"loop", &loop, 500, 12566}, {"drag", &drag, 0, 500},
+		{"rimsettle", &rim_settle, 0, 20}, {"rimratio", &rim_ratio, 5, 100}, {"rimbail", &rim_bail, 0, 400}, {"loop", &loop, 500, 12566}, {"drag", &drag, 0, 500}, {"rejoin", &rejoin, 41, 1000},
 		{"floor", &floor_contact, 0, 255},
 	};
 
@@ -634,8 +672,8 @@ void touchpad_describe(char *buf, int len)
 {
 	snprintf(buf, len, "filter %d fcmin %d beta %d smooth %d curve %d gmin %d gmax %d v0 %d v1 %d gain %d accel %d "
 		 "lift %d deadzone %d gate %d floor %d soft %d streak %d contact %d keep %d step %d circle %d edge %d "
-		 "rimsettle %d rimratio %d rimbail %d turn %d loop %d angle %d cx %d cy %d invert %d drag %d off %d trace %d", filter, fcmin, beta,
+		 "rimsettle %d rimratio %d rimbail %d turn %d loop %d angle %d cx %d cy %d invert %d drag %d rejoin %d off %d trace %d", filter, fcmin, beta,
 		 smooth, curve, gmin, gmax, v0, v1, gain, accel, lift, deadzone, gate, floor_contact, soft_contact,
 		 streak_need, min_contact, keep_contact, step, circle, edge, rim_settle, rim_ratio, rim_bail, turn, loop, angle, cx, cy, invert,
-		 drag, off, trace);
+		 drag, rejoin, off, trace);
 }
