@@ -53,16 +53,16 @@ static const struct touchpad_output *out;
 /* Tuning (see touchpad.h). */
 static int step = 55;
 static int angle = 350;
-static int edge = 235;        /* circle 1: a touch landing farther out than this may be an edge scroll */
+static int edge = 195;        /* circle 1: a touch landing farther out than this may be an edge scroll */
 static int cx = -354, cy = -412; /* the centre of the circle L traced round the rim (touch test) */
 static bool invert;
 static bool off;
 static int min_contact = 16;  /* byte 9 of a finger: below this, a finger hovering near the pad, not touching */
 static int circle = 1;        /* edge scroll: 1 a touch landing on the rim and going round it; 2 any touch once it has
 			       * gone "loop" milliradians round the centre; 0 off */
-static int rim_settle = 3;    /* circle 1: readings after landing not judged (a landing slides inward) */
+static int rim_settle = 2;    /* circle 1: readings after landing not judged (a landing slides inward) */
 static int loop = 4712;       /* circle 2: the turn that makes a touch a scroll (4712: three quarters of a circle) */
-static int deadzone = 0;      /* pointer travel, in pad units, that must add up before the pointer moves */
+static int deadzone = 10;      /* pointer travel, in pad units, that must add up before the pointer moves */
 static int keep_contact = 8;  /* once touching, the touch byte may fall to this before the touch ends */
 static int rejoin = 150;      /* ms: a gap in the readings shorter than this (a radio gap, or a light finger dipping out
 			       * for a moment) continues the same touch, with its scroll-or-point decision kept; one
@@ -81,9 +81,9 @@ static int gmin = 35, gmax = 240;  /* curve 1: pixels a pad unit, in hundredths,
 static int v0 = 300, v1 = 4000;    /* curve 1: pad units a second where the gain starts and stops rising */
 static int gain = 100, accel = 0; /* curve 0: pixels a pad unit, in hundredths; and its rise */
 static int lift = 1;          /* 1: freeze while the touch byte falls (the finger lifting) */
-static int turn = 300;
-static int rim_ratio = 15;    /* circle 1: tenths: inward slide over round travel beyond which a rim touch is pointing */
-static int rim_bail = 60;     /* circle 1: a rim touch coming this far in from "edge" is pointing */        /* edge scroll starts after this much turn round the centre, milliradians */
+static int turn = 220;
+static int rim_ratio = 25;    /* circle 1: tenths: inward slide over round travel beyond which a rim touch is pointing */
+static int rim_bail = 100;     /* circle 1: a rim touch coming this far in from "edge" is pointing */        /* edge scroll starts after this much turn round the centre, milliradians */
 static bool trace;
 
 /* One touch. */
