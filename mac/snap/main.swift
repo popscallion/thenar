@@ -563,6 +563,9 @@ final class Snap {
     var aimed: Target?          // the target a fast move ran ahead to
     var run: Run?               // walking: the line of targets a fast move lined up
     var restAnchor: CGPoint?    // where a jump left the pointer: a nudge from here starts a walk
+    var touchFrom: CGPoint?     // focus as the thumb landed: a nudge is measured from here, so drift before snap
+                                // learned of the touch (the pointer moves freely until then) does not count as one
+    var lastFrameAt: TimeInterval = 0
     // Focus (focus 1): while the thumb is on the touchpad the remote's movement moves a point of its own (vp), not the
     // pointer; the pointer is placed on the outlined target (on vp where nothing is outlined). Over editable text, and
     // with Play/Pause held (precision), the pointer moves freely and vp follows it.
@@ -650,16 +653,19 @@ final class Snap {
     /// A lift followed by a touch within 150 ms is a blip in the touch reports, not a lift: it ends nothing.
     var pendingUp: DispatchWorkItem?
 
-    func padDown() {
+    func padDown(_ source: String = "helper") {
+        if touching, pendingUp == nil { return }   // already down (raw input saw the thumb first)
         if let p = pendingUp {
             p.cancel()
             pendingUp = nil
             if settings.log { say("pad blip") }
             return
         }
-        if settings.log { say("pad down") }
+        if settings.log { say("pad down (\(source))") }
         touching = true
-        vp = pointer()
+        // Focus is where the last jump left it; if the pointer drifted before this touch reached snap, put it back.
+        vp = restAnchor ?? target.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) } ?? pointer()
+        touchFrom = vp
         placed = nil
         touchedAt = now()
         snap.queue.async { indexDirty = true; Recognizer.shared.results.removeAll() }
@@ -678,9 +684,10 @@ final class Snap {
     }
 
     func lift(at: TimeInterval) {
-        if settings.log { say(String(format: "pad up (movement received %.0f)", fedTotal)) }
-        fedTotal = 0
+        if settings.log { say(String(format: "pad up (focus fed %.0f; raw input %@, %d movement values, %.0f; %d other)", fedTotal, RemoteHID.shared.live ? "live" : "not live", RemoteHID.shared.values, RemoteHID.shared.total, RemoteHID.shared.other)) }
+        fedTotal = 0; RemoteHID.shared.total = 0; RemoteHID.shared.values = 0; RemoteHID.shared.other = 0
         touching = false
+        touchFrom = nil
         let walking = run != nil
         run = nil
         restAnchor = nil
@@ -739,6 +746,7 @@ final class Snap {
         aimed = tg
         lastP = c
         restAnchor = c
+        touchFrom = nil   // a nudge from here is measured from the target the pointer now rests on
         if settings.log { say("jump (\(why)) to \(Int(c.x)),\(Int(c.y))") }
     }
 
@@ -779,6 +787,11 @@ final class Snap {
     /// Sixty times a second: sample the pointer, choose, draw; fetch fresh targets in the background.
     func frame() {
         let t = now()
+        // A gap between frames is time the main thread could not run: touches and movement wait behind it.
+        if lastFrameAt > 0, t - lastFrameAt > 0.05, settings.log {
+            say(String(format: "stall: %.0f ms without a frame", (t - lastFrameAt) * 1000))
+        }
+        lastFrameAt = t
         if precision {   // Play/Pause held: the pointer is free, nothing outlined; the beam shows where it is heading
             let pp = pointer()
             motion.update(pp, t)
@@ -888,7 +901,8 @@ final class Snap {
                 startRun(from: p, dir: d, pool: pool, "flick")
             }
         } else if run == nil, let a = restAnchor, !inText {
-            let vx = p.x - a.x, vy = p.y - a.y, len = hypot(vx, vy)
+            let from = touchFrom ?? a
+            let vx = p.x - from.x, vy = p.y - from.y, len = hypot(vx, vy)
             if len >= 16 {
                 var d = CGVector(dx: vx / len, dy: vy / len)
                 let sinSnap = sin(35 * CGFloat.pi / 180)   // a nudge's first points wobble: snap to an axis generously
