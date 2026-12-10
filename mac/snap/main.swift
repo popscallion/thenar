@@ -53,6 +53,9 @@ struct Settings {
     var rest: CGFloat = 80       // points: with nothing interactive this near, focus rests where it is (no outline)
     var leave: CGFloat = 1       // steps of extra travel to leave a container (a pane, the window) on a walk
     var turnMs: Int = 80         // ms a new direction must hold before it starts a new line mid-walk
+    var turnPts: CGFloat = 30    // points focus must travel the new way before a turn mid-walk starts a new line
+    var keepDirMs: Int = 1500    // ms after a walk in which a new flick within 40° of its axis takes that axis (0: off)
+    var gapStop: CGFloat = 150   // points: an empty stretch this long on a walk's line inside a window is a stop (0: off)
     var cursorLag: Int = 20      // ms the pointer waits after the outline moves, so the two arrive on screen together
     var always = true
     var focus = true
@@ -84,6 +87,9 @@ struct Settings {
         if d.object(forKey: "rest") != nil { s.rest = CGFloat(max(10, min(1000, d.double(forKey: "rest")))) }
         if d.object(forKey: "leave") != nil { s.leave = CGFloat(max(0, min(10, d.double(forKey: "leave")))) }
         if d.object(forKey: "turnms") != nil { s.turnMs = max(0, min(500, d.integer(forKey: "turnms"))) }
+        if d.object(forKey: "turnpts") != nil { s.turnPts = CGFloat(max(0, min(300, d.double(forKey: "turnpts")))) }
+        if d.object(forKey: "keepdirms") != nil { s.keepDirMs = max(0, min(5000, d.integer(forKey: "keepdirms"))) }
+        if d.object(forKey: "gapstop") != nil { s.gapStop = CGFloat(max(0, min(2000, d.double(forKey: "gapstop")))) }
         if d.object(forKey: "cursorlag") != nil { s.cursorLag = max(0, min(200, d.integer(forKey: "cursorlag"))) }
         if d.object(forKey: "far") != nil { s.far = CGFloat(max(100, min(3000, d.double(forKey: "far")))) }
         return s
@@ -134,7 +140,7 @@ let exactRoles: Set<String> = [
 let editableRoles: Set<String> = ["AXTextArea", "AXTextField", "AXSearchField", "AXComboBox"]
 let innerControlReach: CGFloat = 6   // a control inside a row wins within this many points of the pointer
 
-enum Kind { case control, row, generic }
+enum Kind { case control, row, generic, pane }   // pane: an empty stretch of a window a walk stops in
 
 struct Target {
     var frame: CGRect      // global display coordinates, origin top left
@@ -211,6 +217,7 @@ func candidateCore(_ e: AXUIElement, role: String) -> Target? {
     case .control: if f.width > 900 || f.height > 300 { whyNot = "too big"; return nil }
     case .row: if f.width > 1400 || f.height > 160 { whyNot = "too big"; return nil }
     case .generic: if f.width > 600 || f.height > 120 { whyNot = "too big"; return nil }
+    case .pane: break
     }
     whyNot = "ok"
     return Target(frame: f, role: role, label: labelOf(e), kind: kind, element: e)
@@ -360,7 +367,7 @@ final class Outline {
     var shown = false
 
     /// Show the outline round r (global, top-left origin).
-    func show(_ r: CGRect) {
+    func show(_ r: CGRect, alpha: CGFloat = 1) {
         guard let primary = NSScreen.screens.first else { return }
         let pad: CGFloat = 4
         let cocoa = NSRect(x: r.minX - pad, y: primary.frame.height - r.maxY - pad,
@@ -372,7 +379,9 @@ final class Outline {
         if !shown {
             shown = true
             panel.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { $0.duration = 0.08; panel.animator().alphaValue = 1 }
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.08; panel.animator().alphaValue = alpha }
+        } else if panel.alphaValue != alpha {
+            panel.alphaValue = alpha
         }
     }
 
@@ -581,6 +590,8 @@ final class Snap {
     var cursorGen = 0
     var turnDir: CGVector?      // a direction differing from the walk's, and since when it has held
     var turnSince: TimeInterval = 0
+    var turnFrom = CGPoint.zero   // where focus was when the new direction appeared
+    var walkEnded: TimeInterval = 0   // when the latest walk ended
     var placedAt: TimeInterval = 0
     var awayLogged: TimeInterval = 0
     // Focus (focus 1): while the thumb is on the touchpad the remote's movement moves a point of its own (vp), not the
@@ -707,6 +718,7 @@ final class Snap {
         touchFrom = nil
         let walking = run != nil
         run = nil
+        if walking { walkEnded = now() }
         restAnchor = nil
         activeUntil = Date().addingTimeInterval(settings.linger)
         // A lift moves the thumb: keep the target from just before it.
@@ -806,8 +818,10 @@ final class Snap {
             let p = pointer()
             if hypot(pl.at.x - p.x, pl.at.y - p.y) < 30 { return nil }
         }
-        guard t - touchedAt > 0.1 || !touching else { return target }
-        return history.contains(where: { $0.t <= t - 0.1 }) ? targetAt(t - 0.1) : target
+        // A pane is a place, not a control: a click there goes where the pointer is.
+        guard t - touchedAt > 0.1 || !touching else { return target?.kind == .pane ? nil : target }
+        let c = history.contains(where: { $0.t <= t - 0.1 }) ? targetAt(t - 0.1) : target
+        return c?.kind == .pane ? nil : c
     }
 
     func set(_ t: Target?) {
@@ -938,7 +952,7 @@ final class Snap {
                     motion.direction != nil ? 0.9 : 0.35 * min(1, (sp - 40) / 80))
         }
         if let tg = target, touching {
-            outline.show(tg.frame)
+            outline.show(tg.frame, alpha: tg.kind == .pane ? 0.35 : 1)
         } else if target == nil || !touching {
             if target == nil { outline.hide(fade: 0.1) }
         }
@@ -961,11 +975,16 @@ final class Snap {
             } else if run != nil {
                 // Another direction mid-walk starts a new line only once it has held for `turnms`: a brief wobble
                 // while walking along a row does not turn the walk up into the menu bar.
+                // ... and once focus has travelled `turnpts` the new way: a sideways slip along a row is short, a turn is not.
                 if let td = turnDir, td.dx * d.dx + td.dy * d.dy >= cos(30 * .pi / 180) {
-                    if t - turnSince >= Double(settings.turnMs) / 1000 { turnDir = nil; startRun(from: p, dir: d, pool: pool, "flick") }
+                    let went = (p.x - turnFrom.x) * td.dx + (p.y - turnFrom.y) * td.dy
+                    if t - turnSince >= Double(settings.turnMs) / 1000 && went >= settings.turnPts {
+                        turnDir = nil; startRun(from: p, dir: d, pool: pool, "flick")
+                    }
                 } else {
                     turnDir = d
                     turnSince = t
+                    turnFrom = p
                 }
             } else {
                 startRun(from: p, dir: d, pool: pool, "flick")
@@ -989,6 +1008,7 @@ final class Snap {
         if off > max(40, r.halfWidth * 2) || s < -settings.step || (settings.settle > 0 && t - lastFast > settings.settle) {
             if settings.log { say(off > max(40, r.halfWidth * 2) ? "walk: off the line" : "walk: ended") }
             run = nil
+            walkEnded = t
             return (false, [])
         }
         if r.laneFrom != pool.when {
@@ -1020,7 +1040,15 @@ final class Snap {
         return (true, trail)
     }
 
-    func startRun(from p: CGPoint, dir d: CGVector, pool: Pool, _ why: String) {
+    func startRun(from p: CGPoint, dir d0: CGVector, pool: Pool, _ why: String) {
+        // A fresh flick soon after a walk, within 40° of that walk's axis, keeps the axis: going on along a row a slightly
+        // tilted flick does not leave it. Mid-walk turns are not affected (they go through `turnpts`).
+        var d = d0
+        if why == "flick", run == nil, settings.keepDirMs > 0, let ld = lastDir, now() - walkEnded < Double(settings.keepDirMs) / 1000 {
+            let ax = abs(ld.dx) >= abs(ld.dy) ? CGVector(dx: 1, dy: 0) : CGVector(dx: 0, dy: 1)
+            let c = d0.dx * ax.dx + d0.dy * ax.dy
+            if abs(c) >= cos(40 * .pi / 180) { d = c > 0 ? ax : CGVector(dx: -ax.dx, dy: -ax.dy) }
+        }
         // The line starts from the target the outline is on, not from where focus wandered while the direction was
         // still being read: on a top row 8 points below the menu bar, that wander alone put a sideways line in the
         // menu bar. Focus's own place inside the target is kept (clamped inside it), and travel counts from where it is.
@@ -1046,6 +1074,47 @@ final class Snap {
     /// pointer travel that reaches it: at least `step` more than the one before, or the gap between them over `gain`.
     /// The order climbs out through containers: first what lies ahead inside the smallest container round the origin
     /// (a row's own buttons), then inside the next (the pane it scrolls in), then the window, then the rest of the screen.
+    /// An empty stretch of a window longer than `gapstop` along an axis-aligned line becomes a stop of its own (a pane:
+    /// a chat, a message, a document with nothing to snap to on the line), between the targets either side of it or after
+    /// the last one up to the window's edge, so a walk can land in it instead of jumping over it.
+    func withGapStops(_ row: [(t: Target, f: CGFloat, lat: CGFloat, band: Int, fMax: CGFloat)], pool: Pool, origin o: CGPoint,
+                      dir d: CGVector) -> [(t: Target, f: CGFloat, lat: CGFloat, band: Int, fMax: CGFloat)] {
+        let minGap = settings.gapStop
+        let horizontal = abs(d.dx) > 0.999, vertical = abs(d.dy) > 0.999
+        guard minGap > 0, horizontal || vertical else { return row }
+        func at(_ f: CGFloat) -> CGPoint { CGPoint(x: o.x + d.dx * f, y: o.y + d.dy * f) }
+        func stop(from a: CGFloat, to b: CGFloat, band: Int) -> (t: Target, f: CGFloat, lat: CGFloat, band: Int, fMax: CGFloat)? {
+            let pa = at(a), pb = at(b), mid = at((a + b) / 2)
+            guard let box = pool.containers.filter({ $0.contains(mid) }).min(by: { $0.width * $0.height < $1.width * $1.height }),
+                  !pool.targets.contains(where: { $0.frame.contains(mid) }) else { return nil }
+            let frame = horizontal
+                ? CGRect(x: min(pa.x, pb.x), y: box.minY, width: abs(pb.x - pa.x), height: box.height)
+                : CGRect(x: box.minX, y: min(pa.y, pb.y), width: box.width, height: abs(pb.y - pa.y))
+            let t = Target(frame: frame.intersection(box), role: "pane", label: "", kind: .pane)
+            return (t, a + min(40, (b - a) / 4), 0, band, b)
+        }
+        // Where the line leaves what it starts on: the outlined target's far side.
+        var edge: CGFloat = 0
+        if let tg = target, tg.frame.contains(o) {
+            for x in [tg.frame.minX, tg.frame.maxX] { for y in [tg.frame.minY, tg.frame.maxY] {
+                edge = max(edge, (x - o.x) * d.dx + (y - o.y) * d.dy)
+            } }
+        }
+        var out = [(t: Target, f: CGFloat, lat: CGFloat, band: Int, fMax: CGFloat)]()
+        for e in row {
+            if e.f - edge > minGap, let s = stop(from: edge, to: e.f, band: e.band) { out.append(s) }
+            out.append(e)
+            edge = max(edge, e.fMax)
+        }
+        // After the last target: the rest of the window the line starts in.
+        if let win = pool.containers.filter({ $0.contains(o) }).max(by: { $0.width * $0.height < $1.width * $1.height }) {
+            var end: CGFloat = 0
+            for x in [win.minX, win.maxX] { for y in [win.minY, win.maxY] { end = max(end, (x - o.x) * d.dx + (y - o.y) * d.dy) } }
+            if end - edge > minGap, let s = stop(from: edge, to: end, band: out.last?.band ?? 0) { out.append(s) }
+        }
+        return out
+    }
+
     func lane(_ pool: Pool, origin o: CGPoint, dir d: CGVector, halfWidth: CGFloat, skip: CGRect?) -> [(target: Target, at: CGFloat)] {
         let targets = pool.targets
         // The levels round the origin, smallest first: targets containing it (a row), then scroll areas, sheets, windows.
@@ -1061,7 +1130,7 @@ final class Snap {
                 cands.append(t)
             }
         }
-        var row = [(t: Target, f: CGFloat, lat: CGFloat, band: Int)]()
+        var row = [(t: Target, f: CGFloat, lat: CGFloat, band: Int, fMax: CGFloat)]()
         for tg in cands where !tg.frame.contains(o) {
             let c = CGPoint(x: tg.frame.midX, y: tg.frame.midY)
             if let sk = skip, sk.contains(c) { continue }
@@ -1078,9 +1147,10 @@ final class Snap {
             let fc = (c.x - o.x) * d.dx + (c.y - o.y) * d.dy
             guard fc > 2, fMax > 0, lat <= halfWidth, fMin <= settings.far else { continue }
             let band = levels.firstIndex(where: { $0.contains(c) }) ?? levels.count
-            row.append((tg, max(0, fMin), lat, band))
+            row.append((tg, max(0, fMin), lat, band, fMax))
         }
         row.sort { ($0.band, $0.f, $0.lat) < ($1.band, $1.f, $1.lat) }
+        row = withGapStops(row, pool: pool, origin: o, dir: d)
         var out = [(target: Target, at: CGFloat)]()
         var prevF: CGFloat = 0, prevAt: CGFloat = 0
         var prevBand = row.first?.band ?? 0
