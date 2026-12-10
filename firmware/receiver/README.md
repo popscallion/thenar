@@ -33,7 +33,8 @@ Zephyr v4.5.0 and Zephyr SDK 1.0.1) and libopus, which is not in this repository
 
     git clone --depth 1 --branch v1.6.1 https://github.com/xiph/opus <workspace>/modules/lib/opus
 
-(or pass `-DOPUS_DIR=<path>`), then
+(or pass `-DOPUS_DIR=<path>`), then apply the patches in `../patches/zephyr/` to the workspace's Zephyr tree (see the
+README there) and build:
 
     west build -b xiao_ble/nrf52840/sense path/to/syndactyl/firmware/receiver
 

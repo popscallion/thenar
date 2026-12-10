@@ -1,0 +1,33 @@
+diff --git a/subsys/usb/device_next/class/usbd_cdc_acm.c b/subsys/usb/device_next/class/usbd_cdc_acm.c
+index 3957daa167b..c9acf2625cd 100644
+--- a/subsys/usb/device_next/class/usbd_cdc_acm.c
++++ b/subsys/usb/device_next/class/usbd_cdc_acm.c
+@@ -453,6 +453,28 @@ static void usbd_cdc_acm_resumed(struct usbd_class_data *const c_data)
+ 	struct cdc_acm_uart_data *data = dev->data;
+ 
+ 	atomic_clear_bit(&data->state, CDC_ACM_CLASS_SUSPENDED);
++
++	if (!atomic_test_bit(&data->state, CDC_ACM_CLASS_ENABLED)) {
++		return;
++	}
++
++	/*
++	 * While suspended, the RX and TX handlers return without queuing a
++	 * transfer, and nothing else queues one: OUT is never re-armed and a
++	 * full TX FIFO is never drained, so an interrupt-driven user such as
++	 * the shell blocks for good. Restart both, as enabling does.
++	 */
++	if (atomic_test_bit(&data->state, CDC_ACM_IRQ_RX_ENABLED) || data->cb == NULL) {
++		cdc_acm_work_submit(&data->rx_fifo_work);
++	}
++
++	cdc_acm_work_schedule(&data->tx_fifo_work, K_NO_WAIT);
++
++	if (data->cb != NULL &&
++	    (atomic_test_bit(&data->state, CDC_ACM_IRQ_RX_ENABLED) ||
++	     atomic_test_bit(&data->state, CDC_ACM_IRQ_TX_ENABLED))) {
++		cdc_acm_work_submit(&data->irq_cb_work);
++	}
+ }
+ 
+ static const void *usbd_cdc_acm_get_desc(struct usbd_class_data *const c_data,
