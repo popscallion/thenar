@@ -1076,22 +1076,58 @@ final class Snap {
     /// (a row's own buttons), then inside the next (the pane it scrolls in), then the window, then the rest of the screen.
     /// An empty stretch of a window longer than `gapstop` along an axis-aligned line becomes a stop of its own (a pane:
     /// a chat, a message, a document with nothing to snap to on the line), between the targets either side of it or after
-    /// the last one up to the window's edge, so a walk can land in it instead of jumping over it.
+    /// the last one up to the window's edge, so a walk can land in it instead of jumping over it. Its frame is the empty
+    /// area round the stretch as seen: bounded by the controls and rows on each side (text inside it does not bound
+    /// it), by its window, and by any window lying over it.
     func withGapStops(_ row: [(t: Target, f: CGFloat, lat: CGFloat, band: Int, fMax: CGFloat)], pool: Pool, origin o: CGPoint,
                       dir d: CGVector) -> [(t: Target, f: CGFloat, lat: CGFloat, band: Int, fMax: CGFloat)] {
         let minGap = settings.gapStop
         let horizontal = abs(d.dx) > 0.999, vertical = abs(d.dy) > 0.999
         guard minGap > 0, horizontal || vertical else { return row }
         func at(_ f: CGFloat) -> CGPoint { CGPoint(x: o.x + d.dx * f, y: o.y + d.dy * f) }
+        func along(_ p: CGPoint) -> CGFloat { (p.x - o.x) * d.dx + (p.y - o.y) * d.dy }
+        let blocking = pool.targets.filter { $0.kind == .control || $0.kind == .row }
+        func paneFrame(around mid: CGPoint) -> CGRect? {
+            guard let top = pool.windows.first(where: { $0.frame.contains(mid) }) else { return nil }
+            let boxes = zip(pool.containers, pool.containerPids).filter { $0.1 == top.pid && $0.0.contains(mid) }.map { $0.0 }
+            guard let box0 = boxes.min(by: { $0.width * $0.height < $1.width * $1.height }) else { return nil }
+            let box = box0.intersection(top.frame)
+            guard !blocking.contains(where: { $0.frame.contains(mid) }) else { return nil }
+            var lo = box.minX, hi = box.maxX, top0 = box.minY, bot = box.maxY
+            // Across the line first (the stretch's own extent), then the other way within it.
+            if horizontal {
+                for t in blocking where t.frame.minY <= mid.y && t.frame.maxY >= mid.y {
+                    if t.frame.maxX <= mid.x { lo = max(lo, t.frame.maxX) } else if t.frame.minX >= mid.x { hi = min(hi, t.frame.minX) }
+                }
+                for t in blocking where t.frame.maxX > lo && t.frame.minX < hi {
+                    if t.frame.maxY <= mid.y { top0 = max(top0, t.frame.maxY) } else if t.frame.minY >= mid.y { bot = min(bot, t.frame.minY) }
+                }
+            } else {
+                for t in blocking where t.frame.minX <= mid.x && t.frame.maxX >= mid.x {
+                    if t.frame.maxY <= mid.y { top0 = max(top0, t.frame.maxY) } else if t.frame.minY >= mid.y { bot = min(bot, t.frame.minY) }
+                }
+                for t in blocking where t.frame.maxY > top0 && t.frame.minY < bot {
+                    if t.frame.maxX <= mid.x { lo = max(lo, t.frame.maxX) } else if t.frame.minX >= mid.x { hi = min(hi, t.frame.minX) }
+                }
+            }
+            // Windows in front of this one (the menu bar among them) trim the side they come in from.
+            for w in pool.windows.prefix(while: { $0.pid != top.pid || $0.frame != top.frame }) {
+                let r = CGRect(x: lo, y: top0, width: hi - lo, height: bot - top0)
+                guard w.frame.intersects(r) else { continue }
+                if w.frame.contains(mid) { return nil }
+                if w.frame.minX > mid.x { hi = min(hi, w.frame.minX) } else if w.frame.maxX < mid.x { lo = max(lo, w.frame.maxX) }
+                else if w.frame.minY > mid.y { bot = min(bot, w.frame.minY) } else { top0 = max(top0, w.frame.maxY) }
+            }
+            let r = CGRect(x: lo, y: top0, width: hi - lo, height: bot - top0)
+            return r.width >= 60 && r.height >= 60 ? r : nil
+        }
         func stop(from a: CGFloat, to b: CGFloat, band: Int) -> (t: Target, f: CGFloat, lat: CGFloat, band: Int, fMax: CGFloat)? {
-            let pa = at(a), pb = at(b), mid = at((a + b) / 2)
-            guard let box = pool.containers.filter({ $0.contains(mid) }).min(by: { $0.width * $0.height < $1.width * $1.height }),
-                  !pool.targets.contains(where: { $0.frame.contains(mid) }) else { return nil }
-            let frame = horizontal
-                ? CGRect(x: min(pa.x, pb.x), y: box.minY, width: abs(pb.x - pa.x), height: box.height)
-                : CGRect(x: box.minX, y: min(pa.y, pb.y), width: box.width, height: abs(pb.y - pa.y))
-            let t = Target(frame: frame.intersection(box), role: "pane", label: "", kind: .pane)
-            return (t, a + min(40, (b - a) / 4), 0, band, b)
+            guard let r = paneFrame(around: at((a + b) / 2)), !r.contains(o) else { return nil }
+            let near = min(along(CGPoint(x: r.minX, y: r.minY)), along(CGPoint(x: r.maxX, y: r.maxY)))
+            let far = max(along(CGPoint(x: r.minX, y: r.minY)), along(CGPoint(x: r.maxX, y: r.maxY)))
+            guard far - max(0, near) > minGap else { return nil }
+            let t = Target(frame: r, role: "pane", label: "", kind: .pane)
+            return (t, max(0, near) + min(40, (far - max(0, near)) / 4), 0, band, far)
         }
         // Where the line leaves what it starts on: the outlined target's far side.
         var edge: CGFloat = 0

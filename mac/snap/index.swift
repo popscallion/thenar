@@ -277,6 +277,16 @@ func shownAt(_ t: Target, pid: pid_t) -> Bool? {
     }
     let viaSystem = matches(systemWide)
     if viaSystem == true { return true }
+    // Another app's window answered at the target's centre: the target lies under it. (The app's own hit test, asked
+    // next, would find the target regardless of what lies over its window.)
+    var sysHit: AXUIElement?, sysPid: pid_t = 0
+    if AXUIElementCopyElementAtPosition(systemWide, Float(t.frame.midX), Float(t.frame.midY), &sysHit) == .success, let h = sysHit {
+        AXUIElementGetPid(h, &sysPid)
+    }
+    if sysPid != 0, sysPid != ownPid, sysPid != pid {
+        lastHitSeen = "system: " + (seen.first ?? "-") + "; another app on top"
+        return false
+    }
     let viaApp = matches(AXUIElementCreateApplication(pid))
     if viaApp == true { return true }
     lastHitSeen = "system: " + (seen.first ?? "-") + "; app: " + (seen.count > 1 ? seen[1] : "-")
@@ -310,6 +320,8 @@ struct Pool {
     var when: TimeInterval
     var editableFrame: CGRect? = nil   // the editable text under the pointer
     var containers: [CGRect] = []      // scroll areas, windows and sheets: the levels a walk climbs through
+    var containerPids: [pid_t] = []    // the app each container belongs to
+    var windows: [WinInfo] = []        // on screen, front to back: what lies over what
 }
 
 func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
@@ -392,8 +404,12 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
     if settings.probe {
         say("probe at \(Int(p.x)),\(Int(p.y)): \(ix.targets.count) indexed, \(others.count) more windows, \(near.count) near\(exact ? ", exact" : "")\(editable ? ", editable" : "")")
     }
-    var containers = [CGRect]()
-    for x in [ix] + others { containers += x.areas + x.sheets + [x.window] }
+    var containers = [CGRect](), owners = [pid_t]()
+    for x in [ix] + others {
+        let mine = x.areas + x.sheets + [x.window]
+        containers += mine
+        owners += Array(repeating: x.pid, count: mine.count)
+    }
     return Pool(targets: near, exactAtPointer: exact, editableAtPointer: editable, at: p, when: now,
-                editableFrame: editableFrame, containers: containers)
+                editableFrame: editableFrame, containers: containers, containerPids: owners, windows: wins)
 }
