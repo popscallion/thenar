@@ -12,20 +12,9 @@
 #ifndef SYNDACTYL_REMOTE_H_
 #define SYNDACTYL_REMOTE_H_
 
-#include <stdbool.h>
-#include <stddef.h>
-
-/* Start: the keymap, the touchpad, the Opus decoder and the remote's link. Call after Bluetooth is enabled and the
- * settings are loaded. Returns 0 on success.
+/* Start: the keymap, the touchpad, the Opus decoder, the dictation key and the remote's link. Call after Bluetooth is
+ * enabled and the settings are loaded. Returns 0 on success.
  */
 int remote_init(void);
-
-/* The clip key, for both handhelds (the watch link's sink): the dictation key, or Right Command (Raycast's dictation
- * to its AI) when the remote's Play/Pause is held as the layer at the press.
- */
-int remote_clip_key(bool down);
-
-/* Audio still to go out: what the microphone has buffered plus the remote's frames not yet decoded, in samples. */
-size_t remote_pending(void);
 
 #endif

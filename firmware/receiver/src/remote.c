@@ -2,8 +2,7 @@
  * Copyright (c) 2026 The syndactyl authors
  * SPDX-License-Identifier: Apache-2.0
  *
- * See remote.h. The wiring follows the ESP32-C6 stand-in's (receiver-c6/src/main.c), with USB in place of its
- * Bluetooth keyboard and serial audio: the Opus frames are decoded here instead of on the computer.
+ * See remote.h. The remote's Opus frames are decoded here, on the board, and played as the USB microphone.
  */
 
 #include <errno.h>
@@ -20,6 +19,7 @@
 #include <opus.h>
 
 #include "audio_out.h"
+#include "clip_key.h"
 #include "data_out.h"
 #include "hid_out.h"
 #include "keymap.h"
@@ -51,7 +51,10 @@ LOG_MODULE_REGISTER(remote, LOG_LEVEL_INF);
 static uint8_t dictation_key = KEY_RIGHT_ALT;
 static uint8_t clip_usage;
 
-int remote_clip_key(bool down)
+/* The clip key: the dictation key, or Right Command (Raycast's dictation to its AI) when Play/Pause is held as the
+ * layer at the press.
+ */
+static int remote_clip_key(bool down)
 {
 	if (down) {
 		clip_usage = keymap_layer_held() ? KEY_RIGHT_GUI : dictation_key;
@@ -175,7 +178,7 @@ static void enqueue(uint8_t kind, uint16_t seq, const uint8_t *data, size_t len)
  * open: otherwise nothing takes the audio, and waiting held the key down for the clip key's 3 s limit after every
  * release (MEASURED 2026-12-05, when Raycast had lost its choice of this microphone and kept listening elsewhere).
  */
-size_t remote_pending(void)
+static size_t remote_pending(void)
 {
 	if (!audio_out_mic_open()) {
 		return 0;
@@ -490,6 +493,13 @@ int remote_init(void)
 		fallback = false; /* no board microphone or data port: the rest still works */
 	}
 	audio_out_set_mic_listener(on_mic);
+	static const struct clip_key_ops key_ops = {
+		.pending = remote_pending,
+		.flush = audio_out_flush,
+		.key = remote_clip_key,
+	};
+
+	clip_key_init(&key_ops);
 	siri_remote_start(&remote_sink);
 	return 0;
 }

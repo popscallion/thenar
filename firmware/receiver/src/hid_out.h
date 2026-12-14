@@ -5,7 +5,7 @@
  * The receiver's USB keyboard, consumer keys and mouse, as one HID device with three reports (the same reports the
  * ESP32-C6 stand-in sends over Bluetooth, receiver-c6/src/hog.c): keyboard (report 1, with the fn key on Apple's
  * top-case page), consumer (2), mouse (3: five buttons, X, Y, wheel, horizontal scroll). It also provides keyboard.h,
- * so the watch link's dictation key goes through it: the key held for a clip and the keymap's keys are sent together
+ * so the dictation key goes through it: the key held for a clip and the keymap's keys are sent together
  * in one keyboard report.
  *
  * Reports go out from a thread of their own, one at a time; while the computer has not configured the device, or has

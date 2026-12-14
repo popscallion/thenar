@@ -1,8 +1,8 @@
 # Receiver
 
 One Seeed XIAO nRF52840 Sense plugged into the computer: a single USB device that is a microphone, a keyboard and
-mouse, and two serial ports (a console and a data port). It is fed over Bluetooth LE by a handheld: a 3rd-generation
-Apple Siri Remote, or the watch test app (`../../watch/`). The computer sees an ordinary microphone, keyboard and mouse;
+mouse, and two serial ports (a console and a data port). It is fed over Bluetooth LE by a 3rd-generation Apple Siri
+Remote. The computer sees an ordinary microphone, keyboard and mouse;
 nothing needs installing for those.
 
 ## What it does
@@ -23,8 +23,6 @@ nothing needs installing for those.
   started from the computer's own keyboard), the board's PDM microphone feeds it instead of silence (`fallback`). It is
   high-passed at 100 Hz, with 12 dB of gain (`micgain`).
 - **Asleep.** While the computer has USB suspended, the remote's presses are dropped.
-- **The watch link.** A clip from the watch test app plays as the microphone with the dictation key held, as with the
-  remote. The watch cannot tell this board from the Mac test receiver; run one or the other.
 
 ## Build
 
@@ -70,14 +68,12 @@ On the console (on macOS, the first of its `/dev/cu.usbmodem*` ports), in Zephyr
 
 - `boot`: each start-up step's result, and whether the last restart was a crash (it restarts at once and keeps the
   reason).
-- `remote [pair [s] | forget | capfix 0-3]`: the remote's state; pairing; forgetting it; `capfix` tries a restart when
-  its audio stops at the limit (none measured to work).
+- `remote [pair [s] | forget]`: the remote's state; pairing; forgetting it.
 - `stitch [window_ms [min_ms]]`, `dictation [use ropt | f18]`, `touch [NAME VALUE]`, `micgain [dB]`,
   `fallback [on | off]`: the settings above.
 - `status`, `presses` (each press's microphone delay, buffer peak and dropped audio), `opus` (decode time per frame and
-  the decoder's stack), `conns` (Bluetooth connections), `link` (the watch link and the audio buffer).
+  the decoder's stack), `conns` (Bluetooth connections), `audio` (the USB microphone's buffer and counters).
 - `bench [on | off]`: each remote press also sends the remote's audio and the board's microphone out of the data port,
   for comparing the two (`tools/mic_bench.py`).
-- `key tap [ms]`, `key down`, `key up`, `tail [ms]`: the dictation key by hand.
 
 Licence: Apache-2.0 (`../LICENSE`).
