@@ -82,12 +82,6 @@ void siri_remote_pair(uint32_t window_s);
  */
 void siri_remote_set_paused(bool paused);
 
-/* Experiments past the remote's 60 s audio limit, tried when its audio stops while Siri is still held: 0 nothing (the
- * default, not saved), 1 its audio notifications off and on again, 2 the unlock write again, 3 both. The results are
- * notes: "capfix ...", "audio back ...".
- */
-void siri_remote_set_capfix(int mode);
-
 /* One dictation across presses, past the remote's 60 s limit: after a press of min_ms or more (50 s by default), a
  * press within window_ms (2 s by default; 0 turns it off) carries on the same dictation.
  */

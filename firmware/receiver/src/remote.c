@@ -515,17 +515,13 @@ static int cmd_remote(const struct shell *sh, size_t argc, char **argv)
 		siri_remote_forget();
 		return 0;
 	}
-	if (argc >= 3 && strcmp(argv[1], "capfix") == 0) {
-		siri_remote_set_capfix((int)strtol(argv[2], NULL, 10));
-		return 0;
-	}
 	siri_remote_get_stats(&r);
 	shell_print(sh, "remote %s%s%s, buttons 0x%04x, clips %u (last %u), frames %u, lost %u, bad %u, battery %d%%",
 		    siri_remote_state_name(r.state), r.paired ? " (paired)" : "", r.paused ? " (paused)" : "", r.buttons,
 		    r.clips, r.last_clip_id, r.frames, r.lost_frames, r.bad_frames, r.battery == 0xFF ? -1 : r.battery);
 	return 0;
 }
-SHELL_CMD_ARG_REGISTER(remote, NULL, "The Siri Remote: remote [pair [s] | forget | capfix 0-3]", cmd_remote, 1, 2);
+SHELL_CMD_ARG_REGISTER(remote, NULL, "The Siri Remote: remote [pair [s] | forget]", cmd_remote, 1, 2);
 
 static int cmd_stitch(const struct shell *sh, size_t argc, char **argv)
 {
