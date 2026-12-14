@@ -21,6 +21,8 @@ LOG_MODULE_REGISTER(hid_out, LOG_LEVEL_INF);
 #define KEYBOARD_ID   1
 #define CONSUMER_ID   2
 #define MOUSE_ID      3
+#define FOCUS_ID      4
+#define FOCUS_LEASE_MS 1500 /* a hold on the movement lapses this long after the focus app last renewed it */
 #define REPORT_MAX    9    /* the keyboard report: its id and 8 bytes */
 #define KEY_USAGE_MAX 0x73 /* F24; keeps the logical maximum a positive 8-bit value */
 #define SEND_WAIT_MS  50   /* a report the computer has not taken by then is abandoned */
@@ -105,6 +107,27 @@ static const uint8_t report_desc[] = {
 			HID_INPUT(0x06),
 		HID_END_COLLECTION,
 	HID_END_COLLECTION,
+
+	/* Focus, report 4, on a vendor page so no cursor moves with it: relative X and Y in, and one byte out by which the
+	 * computer's focus app holds the movement (1) or releases it (0).
+	 */
+	0x06, 0x00, 0xFF, /* Usage Page (vendor 0xFF00) */
+	HID_USAGE(0x01),
+	HID_COLLECTION(HID_COLLECTION_APPLICATION),
+		HID_REPORT_ID(FOCUS_ID),
+		HID_USAGE(0x02),
+		HID_USAGE(0x03),
+		HID_LOGICAL_MIN8(-127),
+		HID_LOGICAL_MAX8(127),
+		HID_REPORT_SIZE(8),
+		HID_REPORT_COUNT(2),
+		HID_INPUT(0x06),
+		HID_USAGE(0x04),
+		HID_LOGICAL_MIN8(0),
+		HID_LOGICAL_MAX8(1),
+		HID_REPORT_COUNT(1),
+		HID_OUTPUT(0x02),
+	HID_END_COLLECTION,
 };
 
 static const struct device *hid_dev = DEVICE_DT_GET(DT_NODELABEL(hid_remote));
@@ -146,6 +169,25 @@ static int on_get_report(const struct device *dev, const uint8_t type, const uin
 	return -ENOTSUP;
 }
 
+static atomic_val_t focus_until_ms; /* uptime until which the focus app holds the movement; 0: released */
+
+/* The focus app's hold (an output report by Set Report, there being no OUT pipe). With report ids the id comes first. */
+static int on_set_report(const struct device *dev, const uint8_t type, const uint8_t id, const uint16_t len,
+			 const uint8_t *const buf)
+{
+	ARG_UNUSED(dev);
+	if (type != HID_REPORT_TYPE_OUTPUT || id != FOCUS_ID || len < 1) {
+		return -ENOTSUP;
+	}
+	atomic_set(&focus_until_ms, buf[len - 1] ? (atomic_val_t)(k_uptime_get() + FOCUS_LEASE_MS) : 0);
+	return 0;
+}
+
+bool hid_focus_held(void)
+{
+	return k_uptime_get() < (int64_t)atomic_get(&focus_until_ms);
+}
+
 static void on_input_report_done(const struct device *dev, const uint8_t *const report)
 {
 	ARG_UNUSED(dev);
@@ -156,6 +198,7 @@ static void on_input_report_done(const struct device *dev, const uint8_t *const 
 static const struct hid_device_ops ops = {
 	.iface_ready = on_iface_ready,
 	.get_report = on_get_report,
+	.set_report = on_set_report,
 	.input_report_done = on_input_report_done,
 };
 
@@ -266,6 +309,13 @@ int hid_mouse(uint8_t buttons)
 int hid_mouse_motion(int8_t dx, int8_t dy, int8_t wheel, int8_t pan)
 {
 	uint8_t r[6] = {MOUSE_ID, mouse_buttons, (uint8_t)dx, (uint8_t)dy, (uint8_t)wheel, (uint8_t)pan};
+
+	return queue(r, sizeof(r));
+}
+
+int hid_focus_motion(int8_t dx, int8_t dy)
+{
+	uint8_t r[3] = {FOCUS_ID, (uint8_t)dx, (uint8_t)dy};
 
 	return queue(r, sizeof(r));
 }

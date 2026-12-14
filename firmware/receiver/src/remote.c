@@ -398,8 +398,14 @@ static const struct keymap_output map_output = {
 	.layer_changed = map_layer_changed,
 };
 
+/* The touchpad's movement: to the focus app while it holds it (the cursor does not move; the app places it), else the
+ * cursor. Precision (Play/Pause held) and a drag always move the cursor.
+ */
 static int pad_move(int8_t dx, int8_t dy)
 {
+	if (hid_focus_held() && !keymap_layer_held() && !keymap_dragging()) {
+		return hid_focus_motion(dx, dy);
+	}
 	return hid_mouse_motion(dx, dy, 0, 0);
 }
 
