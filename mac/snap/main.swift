@@ -739,8 +739,10 @@ final class Snap {
         gridAcc.dx *= k; gridAcc.dy *= k
         var from: Target?   // where the next step starts, when not the outlined target: the text field's stand-in
         if inText {
-            chooseSlow(pool, p, t)   // nothing outlined, unless the pointer is on one of the field's own buttons
             guard let f = pool.editableFrame else { gridAcc = .zero; return [] }
+            // Nothing outlined, unless the pointer is on one of the field's own buttons (the slow rule outlined the field
+            // itself on one frame and nothing on the next while the caret was placed).
+            set(pool.targets.first { $0.kind == .control && $0.frame != f && f.contains($0.frame) && $0.frame.contains(p) })
             from = Target(frame: f, role: textStandIn, label: "", kind: .control)
         } else if target == nil {   // nothing in focus yet: the nearest target, as at rest
             chooseSlow(pool, p, t)
@@ -762,7 +764,8 @@ final class Snap {
                 guard abs(a) >= cost else { continue }
                 if axis == 0 { gridAcc.dx -= d.dx * cost } else { gridAcc.dy -= d.dy * cost }
                 lastDir = d
-                if from != nil {   // out of the text: focus moves again, from the target stepped to
+                let leftText = from != nil
+                if leftText {   // out of the text: focus moves again, from the target stepped to
                     from = nil
                     placed = nil
                     vp = restPoint(next)
@@ -770,6 +773,9 @@ final class Snap {
                 set(next)
                 aimed = next
                 if settings.log { say("grid: \(next.role) \"\(next.label.prefix(60))\" \(shownKey(next))") }
+                // The quick move that left the text is spent on that one step: what is left of it would go on stepping
+                // under the slower drain outside the text (one flick ran out of the prompt box to the side panel).
+                if leftText { gridAcc = .zero; return [] }
                 stepped = true
                 break
             }
