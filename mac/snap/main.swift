@@ -712,7 +712,10 @@ final class Snap {
             if target == nil {
                 // Nothing near. walkall 1: focus rests where the pointer is, a stop like a pane's, and walks on from
                 // there; 0: the pointer moves freely until it comes near something.
-                guard settings.walkAll, let win = pool.windows.first(where: { $0.frame.contains(p) }) else { gridAcc = .zero; return [] }
+                // Never over editable text (the pointer moves freely there; a stop made there alternated with the text
+                // every frame where the field's own frame and the hit test disagreed).
+                guard settings.walkAll, !pool.editableAtPointer,
+                      let win = pool.windows.first(where: { $0.frame.contains(p) }) else { gridAcc = .zero; return [] }
                 set(Target(frame: reportedPane(pool, at: p, in: win) ?? CGRect(x: p.x - 1, y: p.y - 1, width: 2, height: 2),
                            role: "pane", label: "", kind: .pane, at: p))
             }
