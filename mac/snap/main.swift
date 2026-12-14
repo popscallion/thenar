@@ -232,7 +232,7 @@ final class Outline {
     var shown = false
 
     /// Show the outline round r (global, top-left origin).
-    func show(_ r: CGRect, alpha: CGFloat = 1) {
+    func show(_ r: CGRect) {
         guard let primary = NSScreen.screens.first else { return }
         let pad: CGFloat = 4
         let cocoa = NSRect(x: r.minX - pad, y: primary.frame.height - r.maxY - pad,
@@ -244,9 +244,7 @@ final class Outline {
         if !shown {
             shown = true
             panel.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { $0.duration = 0.08; panel.animator().alphaValue = alpha }
-        } else if panel.alphaValue != alpha {
-            panel.alphaValue = alpha
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.08; panel.animator().alphaValue = 1 }
         }
     }
 
@@ -715,7 +713,7 @@ final class Snap {
         // The beam (an arrow from the pointer along its motion) belongs to precision; here a faint outline on the next
         // target shows where the thumb's travel is heading.
         if let tg = target, touching {
-            outline.show(tg.frame, alpha: tg.kind == .pane ? 0.35 : 1)
+            if tg.kind == .pane { outline.hide(fade: 0.1) } else { outline.show(tg.frame) }
         } else if target == nil || !touching {
             if target == nil { outline.hide(fade: 0.1) }
         }
@@ -830,15 +828,19 @@ final class Snap {
             let score = gap + 3 * off
             if best == nil || score < best!.gap + 3 * best!.off { best = (c, gap, off) }
         }
-        // A long empty stretch before the next target, or to the window's edge, is a pane stop.
-        let gapAhead = best?.gap ?? .infinity
-        if settings.gapStop > 0, gapAhead > settings.gapStop {
-            let start = curAlong.hi + 30
-            let pt = horizontal ? CGPoint(x: d.dx > 0 ? start : -start, y: anchor.y) : CGPoint(x: anchor.x, y: d.dy > 0 ? start : -start)
-            if let r = paneRect(pool, around: pt, horizontal: horizontal), !r.contains(anchor), !sameTarget(cur, Target(frame: r, role: "pane", label: "", kind: .pane)) {
-                let ra = along(r)
-                if ra.hi - max(ra.lo, curAlong.hi) > settings.gapStop {
-                    return (Target(frame: r, role: "pane", label: "", kind: .pane), settings.step + max(0, ra.lo - curAlong.hi) / settings.gain)
+        // A long empty stretch before the next target, or to the edge of the window on top, is a stop of its own: a
+        // resting point in its middle with no outline (the pointer marks it), so a scroll goes there. Only from a real
+        // target: from such a point the next step goes on to what lies beyond.
+        if settings.gapStop > 0, cur.kind != .pane {
+            var end = best.map { curAlong.hi + $0.gap }
+            if end == nil, let w = pool.windows.first(where: { $0.frame.contains(anchor) }) { end = along(w.frame).hi }
+            if let e = end, e - curAlong.hi > settings.gapStop {
+                let m = (curAlong.hi + e) / 2
+                let pt = horizontal ? CGPoint(x: d.dx > 0 ? m : -m, y: anchor.y) : CGPoint(x: anchor.x, y: d.dy > 0 ? m : -m)
+                let blocked = pool.targets.contains { ($0.kind == .control || $0.kind == .row) && $0.frame.contains(pt) }
+                if !blocked, pool.windows.contains(where: { $0.frame.contains(pt) }) {
+                    return (Target(frame: CGRect(x: pt.x - 1, y: pt.y - 1, width: 2, height: 2), role: "pane", label: "",
+                                   kind: .pane), settings.step)
                 }
             }
         }
@@ -849,44 +851,6 @@ final class Snap {
         return (b.t, settings.step + b.gap / settings.gain + climb)
     }
 
-    /// The empty area round a point, as seen: bounded by the controls and rows on each side (text inside it does not
-    /// bound it), by the window on top there, and by windows in front of that one. Nil when it is under 60 pt either way
-    /// or covered.
-    func paneRect(_ pool: Pool, around mid: CGPoint, horizontal: Bool) -> CGRect? {
-        let blocking = pool.targets.filter { $0.kind == .control || $0.kind == .row }
-        guard let top = topWindow(at: mid, in: pool.windows) else { return nil }
-        let boxes = zip(pool.containers, pool.containerPids).filter { $0.1 == top.pid && $0.0.contains(mid) }.map { $0.0 }
-        guard let box0 = boxes.min(by: { $0.width * $0.height < $1.width * $1.height }) else { return nil }
-        let box = box0.intersection(top.frame)
-        guard !blocking.contains(where: { $0.frame.contains(mid) }) else { return nil }
-        var lo = box.minX, hi = box.maxX, top0 = box.minY, bot = box.maxY
-        // Across the line first (the stretch's own extent), then the other way within it.
-        if horizontal {
-            for t in blocking where t.frame.minY <= mid.y && t.frame.maxY >= mid.y {
-                if t.frame.maxX <= mid.x { lo = max(lo, t.frame.maxX) } else if t.frame.minX >= mid.x { hi = min(hi, t.frame.minX) }
-            }
-            for t in blocking where t.frame.maxX > lo && t.frame.minX < hi {
-                if t.frame.maxY <= mid.y { top0 = max(top0, t.frame.maxY) } else if t.frame.minY >= mid.y { bot = min(bot, t.frame.minY) }
-            }
-        } else {
-            for t in blocking where t.frame.minX <= mid.x && t.frame.maxX >= mid.x {
-                if t.frame.maxY <= mid.y { top0 = max(top0, t.frame.maxY) } else if t.frame.minY >= mid.y { bot = min(bot, t.frame.minY) }
-            }
-            for t in blocking where t.frame.maxY > top0 && t.frame.minY < bot {
-                if t.frame.maxX <= mid.x { lo = max(lo, t.frame.maxX) } else if t.frame.minX >= mid.x { hi = min(hi, t.frame.minX) }
-            }
-        }
-        // Windows in front of this one (the menu bar among them) trim the side they come in from.
-        for w in pool.windows.prefix(while: { $0.pid != top.pid || $0.frame != top.frame }) {
-            let r = CGRect(x: lo, y: top0, width: hi - lo, height: bot - top0)
-            guard w.frame.intersects(r) else { continue }
-            if w.frame.contains(mid) { return nil }
-            if w.frame.minX > mid.x { hi = min(hi, w.frame.minX) } else if w.frame.maxX < mid.x { lo = max(lo, w.frame.maxX) }
-            else if w.frame.minY > mid.y { bot = min(bot, w.frame.minY) } else { top0 = max(top0, w.frame.maxY) }
-        }
-        let r = CGRect(x: lo, y: top0, width: hi - lo, height: bot - top0)
-        return r.width >= 60 && r.height >= 60 ? r : nil
-    }
 
     /// With nothing to step from (a first touch with nothing outlined, the linger after a lift, focus off): keep the
     /// target the last step went to (until the pointer moves into another target), else the nearest target within reach.
