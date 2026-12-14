@@ -9,7 +9,7 @@
 import AppKit
 import ApplicationServices
 
-struct WinInfo { let pid: pid_t; let frame: CGRect; let layer: Int; let owner: String }
+struct WinInfo { let pid: pid_t; let frame: CGRect; let layer: Int; let owner: String; var id: CGWindowID = 0 }
 
 /// On-screen windows front to back, other than this app's.
 func windowsFrontToBack() -> [WinInfo] {
@@ -23,7 +23,8 @@ func windowsFrontToBack() -> [WinInfo] {
               let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { return nil }
         return WinInfo(pid: pid, frame: CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0,
                                                height: b["Height"] ?? 0),
-                       layer: layer, owner: w[kCGWindowOwnerName as String] as? String ?? "")
+                       layer: layer, owner: w[kCGWindowOwnerName as String] as? String ?? "",
+                       id: w[kCGWindowNumber as String] as? CGWindowID ?? 0)
     }
 }
 
@@ -45,10 +46,11 @@ final class Index {
     let frame: CGRect      // the window's own frame, unclipped: which window this is in the stacking order
     let areas: [CGRect]
     let sheets: [CGRect]
+    let windowID: CGWindowID   // the window server's id: text recognition captures this window's own image
     init(key: String, pid: pid_t, targets: [Target], ms: Double, nodes: Int, window: CGRect, frame: CGRect,
-         areas: [CGRect] = [], sheets: [CGRect] = []) {
+         areas: [CGRect] = [], sheets: [CGRect] = [], windowID: CGWindowID = 0) {
         self.key = key; self.pid = pid; self.targets = targets; self.built = Date(); self.ms = ms; self.nodes = nodes
-        self.window = window; self.frame = frame; self.areas = areas; self.sheets = sheets
+        self.window = window; self.frame = frame; self.areas = areas; self.sheets = sheets; self.windowID = windowID
     }
 }
 
@@ -224,7 +226,7 @@ func indexAt(_ p: CGPoint, maxAge: TimeInterval = indexMaxAge, wins given: [WinI
     if !sheets.isEmpty, settings.log { say("modal in \(w.owner): \(sheets.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" })") }
     if !sheets.isEmpty { found = found.filter { t in sheets.contains { $0.contains(CGPoint(x: t.frame.midX, y: t.frame.midY)) } } }
     let ix = Index(key: key, pid: w.pid, targets: found, ms: ms, nodes: nodes, window: w.frame.intersection(onScreen),
-                   frame: w.frame, areas: areas, sheets: sheets)
+                   frame: w.frame, areas: areas, sheets: sheets, windowID: system ? 0 : w.id)
     indexes[key] = ix
     if indexes.count > 40 { indexes = indexes.filter { Date().timeIntervalSince($0.value.built) < 30 } }
     if settings.log || settings.probe {
@@ -324,15 +326,14 @@ func dedupe(_ found: [Target], at p: CGPoint) -> [Target] {
 }
 
 /// The targets around p, from the index: every visible target within `radius` of p, not yet deduplicated (that depends
-/// on the point the choice is made at), and whether p is over text, a document or an image with no target round it.
+/// on the point the choice is made at), and whether p is over editable text.
 struct Pool {
     var targets: [Target]
-    var exactAtPointer: Bool
     var editableAtPointer = false
     var at: CGPoint
     var when: TimeInterval
     var editableFrame: CGRect? = nil   // the editable text under the pointer
-    var containers: [CGRect] = []      // scroll areas, windows and sheets: the levels a walk climbs through
+    var containers: [CGRect] = []      // scroll areas, marked regions, windows and sheets: where a pane stop's box comes from
     var containerPids: [pid_t] = []    // the app each container belongs to
     var windows: [WinInfo] = []        // on screen, front to back: what lies over what
 }
@@ -343,9 +344,9 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
     if dirty { shownCache.removeAll(); indexDirty = false }
     if shownCache.count > 2000 { shownCache.removeAll() }
     let wins = windowsFrontToBack()
-    guard let ix = indexAt(p, maxAge: dirty ? 0 : indexMaxAge, wins: wins) else { return Pool(targets: [], exactAtPointer: false, at: p, when: now) }
-    // Lines cross windows: the menu bar, the Dock, and up to two other windows within the radius, each read where it is
-    // topmost at its centre (kept for 3 s; the window under the pointer for 1 s).
+    guard let ix = indexAt(p, maxAge: dirty ? 0 : indexMaxAge, wins: wins) else { return Pool(targets: [], at: p, when: now) }
+    // Lines cross windows: the menu bar, the Dock, and the windows a walk can step into from here (kept for 3 s; the
+    // window under the pointer for 1 s).
     var others = [Index]()
     var seen: Set<String> = [ix.key]
     func add(_ q: CGPoint) {
@@ -359,25 +360,28 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
     if let d = wins.first(where: { $0.layer == 20 && $0.frame.height < 200 }), distance(p, d.frame) <= radius {
         add(CGPoint(x: d.frame.midX, y: d.frame.midY))
     }
-    var extra = 0
-    // Other windows near the pointer, the ones behind the one under it included, read wherever a part of them can be
-    // seen (a window whose centre is covered still shows a strip: its targets are kept or dropped one by one by
-    // what is on top where each lies).
-    for w in wins where w.layer == 0 && extra < 2 && !(w.pid == ix.pid && w.frame == ix.frame) && distance(p, w.frame) <= radius {
-        let fr = [0.5, 0.15, 0.85, 0.3, 0.7].map { CGFloat($0) }
-        guard let c = fr.lazy.flatMap({ fy in fr.map { fx in CGPoint(x: w.frame.minX + w.frame.width * fx, y: w.frame.minY + w.frame.height * fy) } })
-            .first(where: { onTop(w.pid, w.frame, at: $0, in: wins) }) else { continue }
-        let before = others.count
-        add(c)
-        if others.count > before { extra += 1 }
+    // In each of the four directions from p, the first other window on top along the way: read at the point where the
+    // line first meets it, so a window mostly covered by others is reached wherever a strip of it shows that way.
+    for (ux, uy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] as [(CGFloat, CGFloat)] {
+        var d: CGFloat = 20
+        while d <= radius {
+            let q = CGPoint(x: p.x + ux * d, y: p.y + uy * d)
+            if let w = topWindow(at: q, in: wins), w.layer == 0, !(w.pid == ix.pid && w.frame == ix.frame) { add(q); break }
+            d += 20
+        }
     }
     var near = [Target]()
     for x in [ix] + others {
         var all = x.targets
         let system = x.key.hasPrefix("menu bar") || x.key == "dock"
         if !system {
-            if let r = Recognizer.shared.results[x.key] { all = mergeText(x.targets, lines: r.lines, window: x.window) }
-            if x === ix { Recognizer.shared.request(key: x.key, frame: x.window) }
+            // Recognised text names unnamed targets in every window read. As targets of its own it walks only in the
+            // window under the pointer: this filter is for walking only; the recogniser keeps every window's text
+            // (Recognizer.results, by window), which a search across all visible windows is to use in full.
+            if let r = Recognizer.shared.results[x.key] {
+                all = mergeText(x.targets, lines: r.lines, window: x.window, ownTargets: x === ix)
+            }
+            if x === ix { Recognizer.shared.request(key: x.key, frame: x.window, windowID: x.windowID) }
         }
         var mine = all.filter { distance(p, $0.frame) <= radius }
         // Visible only where this window is topmost (by window, not by app: a sheet is a window of the same app over its
@@ -403,15 +407,13 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
         }
         near += mine
     }
-    // What is under the pointer: editable text (a click there always lands exactly, whatever is highlighted), or text,
-    // a document or an image (exact unless a target is round the pointer).
-    var exact = false, editable = false
+    // Editable text under the pointer: the pointer moves freely in it.
+    var editable = false
     var editableFrame: CGRect?
     let app = AXUIElementCreateApplication(ix.pid)
     AXUIElementSetMessagingTimeout(app, 0.05)
     var e: AXUIElement?
     if AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &e) == .success, var cur = e {
-        if let role = attr(cur, kAXRoleAttribute) as? String, exactRoles.contains(role) { exact = true }
         for _ in 0..<8 {
             let role = attr(cur, kAXRoleAttribute) as? String ?? ""
             if editableRoles.contains(role) { editable = true; editableFrame = frameOf(cur); break }
@@ -420,9 +422,8 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
             cur = parent as! AXUIElement
         }
     }
-    if near.contains(where: { $0.frame.contains(p) }) { exact = false }
     if settings.probe {
-        say("probe at \(Int(p.x)),\(Int(p.y)): \(ix.targets.count) indexed, \(others.count) more windows, \(near.count) near\(exact ? ", exact" : "")\(editable ? ", editable" : "")")
+        say("probe at \(Int(p.x)),\(Int(p.y)): \(ix.targets.count) indexed, \(others.count) more windows, \(near.count) near\(editable ? ", editable" : "")")
     }
     var containers = [CGRect](), owners = [pid_t]()
     for x in [ix] + others {
@@ -430,6 +431,6 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
         containers += mine
         owners += Array(repeating: x.pid, count: mine.count)
     }
-    return Pool(targets: near, exactAtPointer: exact, editableAtPointer: editable, at: p, when: now,
+    return Pool(targets: near, editableAtPointer: editable, at: p, when: now,
                 editableFrame: editableFrame, containers: containers, containerPids: owners, windows: wins)
 }

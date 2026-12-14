@@ -1,28 +1,25 @@
 // Copyright (c) 2026 The syndactyl authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// syndactyl-snap: selection snapping for the remote's pointer. While the thumb is on the remote's touchpad (and for a
-// moment after it lifts), a target is outlined and a click lands on it. Over editable text the click goes exactly where
-// the pointer is.
+// syndactyl-snap: focus for the remote's pointer. While the thumb is on the remote's touchpad (and for a moment after it
+// lifts), a target is outlined and the pointer is placed on it; a press lands where the pointer is, never anywhere else.
 //
 // Inputs: distributed notifications "org.syndactyl.pad" with object "down" (the thumb landed), "up" (it lifted),
 // "layer-down" and "layer-up" (Play/Pause held: precision), posted by the receiver's helper; and the receiver's own
 // movement, read as a HID device (hid.swift). Needs Accessibility permission (reading what is on screen, and the event
-// tap that moves a click and takes the remote's movement), and Input Monitoring for the raw movement.
+// tap that takes the remote's movement), and Input Monitoring for the raw movement.
 //
-// Focus (focus 1): while the thumb is on the touchpad the remote's movement does not move the pointer. Its travel goes
-// into one running total per axis, draining with gridleak (250 ms), and a total that reaches the cost of the next target
-// that way steps the outline there (walk 2: along a row, or to the next row); the pointer is placed on the outlined
-// target. A first touch with nothing outlined outlines the nearest target. Over editable text the pointer moves freely,
-// and the totals drain in textleak (30 ms), so only a quick deliberate move steps out of the text. With Play/Pause held
-// (precision) the pointer moves freely, nothing is outlined, and a beam shows where it is heading. focus 0: the pointer
-// moves as always and the nearest target within reach is outlined.
+// While the thumb is on the touchpad the remote's movement does not move the pointer. Its travel goes into one running
+// total per axis, draining in 250 ms, and a total that reaches the cost of the next target that way steps the outline
+// there (walk 2: along a row, or to the next row); the pointer is placed on the outlined target. A first touch with
+// nothing outlined outlines the nearest target. Over editable text the pointer moves freely, and the totals drain in
+// textleak, so only a quick deliberate move steps out of the text. With Play/Pause held (precision) the pointer moves
+// freely, nothing is outlined, and a beam shows where it is heading. After a lift the outlined target stays for a
+// second, unchanged.
 //
-// Settings (defaults write org.syndactyl.snap NAME VALUE; read every second): reach (points, 40), linger (seconds the
-// outline and the snapping stay after a lift, 1.0), hold (milliseconds a click is held while its button-up is awaited,
-// 40), enabled (1), log (1: each change of target). Walk 2: step (30), gain (6), far (800), leave (1), gapstop (150),
-// gridleak, textleak, focusgain (1); always (1) and rest (80) for the nearest target; cursorlag (20); line (the beam
-// in precision); ghost (the faint outline on the next target).
+// Settings (defaults write org.syndactyl.snap NAME VALUE; read every second): enabled (1), log (1: each change of
+// target), probe, textleak (ms, 10), cursorlag (ms, 35), liftwait (ms, 150), walkall (0). The colour, width and halo of
+// the outline: color, width, halo.
 
 import AppKit
 import ApplicationServices
@@ -30,53 +27,35 @@ import CoreGraphics
 
 // MARK: - Settings
 
+/// Fixed: none of these was changed in use. Walk 2's step costs `step` plus the gap over `gain`; `far` is how far ahead
+/// a target may lie; `gridLeak` (ms) is how fast each axis's total drains, so jitter never adds up to a step.
+let linger: TimeInterval = 1.0   // seconds the outline stays after a lift (the target is kept, not chosen again)
+let gridLeak = 250
+let step: CGFloat = 30
+let gain: CGFloat = 6
+let far: CGFloat = 800
+let rest: CGFloat = 80           // points: with nothing interactive this near, focus rests where it is (no outline)
+let gapStop: CGFloat = 150       // points: an empty stretch this long ahead inside a window is a stop
+
 struct Settings {
-    var reach: CGFloat = 40
-    var linger: TimeInterval = 1.0
-    var holdMs: Int = 40
     var enabled = true
     var log = false
     var probe = false
-    var line = true
-    var ghost = true
-    var gridLeak: Int = 250       // ms: how fast each axis's total drains, so jitter never adds up to a step
-    var textLeak: Int = 30        // ms: the same in editable text, so only a quick deliberate move steps out of it
-    var step: CGFloat = 30
-    var gain: CGFloat = 6
-    var far: CGFloat = 800
-    var rest: CGFloat = 80       // points: with nothing interactive this near, focus rests where it is (no outline)
-    var leave: CGFloat = 1       // steps of extra travel to leave a container (a pane) within a window
-    var leaveApp: CGFloat = 1    // steps of extra travel to step into another window (another app, the menu bar)
-    var gapStop: CGFloat = 150   // points: an empty stretch this long ahead inside a window is a stop (0: off)
-    var cursorLag: Int = 20      // ms the pointer waits after the outline moves, so the two arrive on screen together
-    var always = true
-    var focus = true
-    var focusGain: CGFloat = 1
+    var textLeak: Int = 10        // ms: the drain in editable text, so only a quick deliberate move steps out of it
+    var cursorLag: Int = 35       // ms the pointer waits after the outline moves, so the two arrive on screen together
+    var liftWait: Int = 150       // ms a lift waits for a touch that would make it a blip (0: a lift ends the touch at once)
+    var walkAll = false           // 1: with nothing near, focus rests where the pointer is and walks from there
 
     static func read() -> Settings {
         let d = UserDefaults.standard   // the app's own domain, org.syndactyl.snap
         var s = Settings()
-        if d.object(forKey: "reach") != nil { s.reach = CGFloat(max(0, min(200, d.double(forKey: "reach")))) }
-        if d.object(forKey: "linger") != nil { s.linger = max(0, min(10, d.double(forKey: "linger"))) }
-        if d.object(forKey: "hold") != nil { s.holdMs = max(5, min(200, d.integer(forKey: "hold"))) }
         if d.object(forKey: "enabled") != nil { s.enabled = d.bool(forKey: "enabled") }
         if d.object(forKey: "log") != nil { s.log = d.bool(forKey: "log") }
         if d.object(forKey: "probe") != nil { s.probe = d.bool(forKey: "probe") }
-        if d.object(forKey: "line") != nil { s.line = d.bool(forKey: "line") }
-        if d.object(forKey: "ghost") != nil { s.ghost = d.bool(forKey: "ghost") }
-        if d.object(forKey: "gridleak") != nil { s.gridLeak = max(20, min(5000, d.integer(forKey: "gridleak"))) }
         if d.object(forKey: "textleak") != nil { s.textLeak = max(5, min(5000, d.integer(forKey: "textleak"))) }
-        if d.object(forKey: "step") != nil { s.step = CGFloat(max(4, min(200, d.double(forKey: "step")))) }
-        if d.object(forKey: "gain") != nil { s.gain = CGFloat(max(0.5, min(20, d.double(forKey: "gain")))) }
-        if d.object(forKey: "focus") != nil { s.focus = d.bool(forKey: "focus") }
-        if d.object(forKey: "focusgain") != nil { s.focusGain = CGFloat(max(0.2, min(10, d.double(forKey: "focusgain")))) }
-        if d.object(forKey: "always") != nil { s.always = d.bool(forKey: "always") }
-        if d.object(forKey: "rest") != nil { s.rest = CGFloat(max(10, min(1000, d.double(forKey: "rest")))) }
-        if d.object(forKey: "leave") != nil { s.leave = CGFloat(max(0, min(10, d.double(forKey: "leave")))) }
-        if d.object(forKey: "leaveapp") != nil { s.leaveApp = CGFloat(max(0, min(10, d.double(forKey: "leaveapp")))) }
-        if d.object(forKey: "gapstop") != nil { s.gapStop = CGFloat(max(0, min(2000, d.double(forKey: "gapstop")))) }
         if d.object(forKey: "cursorlag") != nil { s.cursorLag = max(0, min(200, d.integer(forKey: "cursorlag"))) }
-        if d.object(forKey: "far") != nil { s.far = CGFloat(max(100, min(3000, d.double(forKey: "far")))) }
+        if d.object(forKey: "liftwait") != nil { s.liftWait = max(0, min(500, d.integer(forKey: "liftwait"))) }
+        if d.object(forKey: "walkall") != nil { s.walkAll = d.bool(forKey: "walkall") }
         return s
     }
 }
@@ -117,11 +96,7 @@ let stopRoles: Set<String> = [
     "AXWindow", "AXApplication", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXList", "AXOutline", "AXTable",
     "AXMenuBar", "AXBrowser", "AXLayoutArea",
 ]
-/// Roles under the pointer where a click must land exactly: text, documents, images.
-let exactRoles: Set<String> = [
-    "AXTextArea", "AXTextField", "AXSearchField", "AXComboBox", "AXStaticText", "AXImage", "AXSlider",
-]
-/// Editable text: a click with the pointer on it is never moved.
+/// Editable text: the pointer moves freely in it.
 let editableRoles: Set<String> = ["AXTextArea", "AXTextField", "AXSearchField", "AXComboBox"]
 let innerControlReach: CGFloat = 6   // a control inside a row wins within this many points of the pointer
 let textStandIn = "editable text"    // the role of walk 2's stand-in for the text field the pointer is in
@@ -176,7 +151,7 @@ func candidate(_ e: AXUIElement, role: String) -> Target? {
     let kind: Kind
     if editableRoles.contains(role) {
         // Editable text is a target too (a walk can reach it, a click focuses it); with the pointer inside it, nothing is
-        // outlined and a click lands exactly (chooseSlow, clickTarget).
+        // outlined and the pointer moves freely (chooseGrid).
         guard let f = frameOf(e), f.width <= 1600, f.height <= 700 else { return nil }
         return Target(frame: f, role: role, label: labelOf(e), kind: .control, element: e)
     } else if controlRoles.contains(role) {
@@ -405,24 +380,24 @@ final class Snap {
     let outline = Outline()
     let guide = Guide()
     var touching = false
-    var touchedAt: TimeInterval = 0
     var activeUntil = Date.distantPast
     var target: Target?
-    var history = [(t: TimeInterval, target: Target?)]()   // each change of target, for the click and the lift
     var motion = Motion()
     var pool: Pool?
     var fetching = false
-    var aimed: Target?          // the target a step went to: kept while the pointer rests near it (chooseSlow)
+    var gen = 0                 // bumped when what is on screen changes (an app forward, a click, a scroll): a fetch
+                                // begun before then is dropped when it lands
     var lastFrameAt: TimeInterval = 0
     var lastDir: CGVector?      // the direction of the latest step: the pointer keeps its place across it
     var cursorGen = 0
     var gridAcc = CGVector.zero       // walk 2: travel not yet spent on a step, per axis
-    var gridT: TimeInterval = 0
+    var gridT: TimeInterval = 0       // when gridAcc last drained
+    var leakMs = gridLeak             // its drain: textleak in editable text
     var gridCands: (when: TimeInterval, list: [Target])?   // walk 2's candidates, for the pool fetched at `when`
-    // Focus (focus 1): while the thumb is on the touchpad the remote's movement moves a point of its own (vp), not the
-    // pointer; the pointer is placed on the outlined target (on vp where nothing is outlined). Over editable text, and
-    // with Play/Pause held (precision), the pointer moves freely and vp follows it. While a target is outlined vp is
-    // kept on the pointer's resting point (placed), so it is the free position only while nothing is.
+    // While the thumb is on the touchpad the remote's movement moves a point of its own (vp), not the pointer; the
+    // pointer is placed on the outlined target (on vp where nothing is outlined). Over editable text, and with
+    // Play/Pause held (precision), the pointer moves freely and vp follows it. While a target is outlined vp is kept on
+    // the pointer's resting point (placed), so it is the free position only while nothing is.
     var vp: CGPoint?
     var precision = false
     var fedTotal: CGFloat = 0     // movement received this touch (|dx| + |dy|), for comparing with the receiver's count
@@ -447,7 +422,7 @@ final class Snap {
         activeUntil = .distantPast
         pendingUp?.cancel()
         pendingUp = nil
-        aimed = nil
+        gen += 1
         pool = nil
         set(nil)
         outline.hide(fade: 0.1)
@@ -459,7 +434,7 @@ final class Snap {
     /// thumb may still be on the pad (a click that switched apps), so snapping carries on.
     func refresh(_ why: String) {
         if settings.log { say("refresh: \(why)") }
-        aimed = nil
+        gen += 1
         pool = nil
         set(nil)
         queue.async { indexDirty = true; shownCache.removeAll() }
@@ -471,11 +446,11 @@ final class Snap {
     func clicked() {
         scrollQuietUntil = max(scrollQuietUntil, now() + 0.25)
         if target != nil { set(nil) }
-        aimed = nil
         outline.hide(fade: 0.05)
         guide.update(line: nil, trail: [])
+        gen += 1
         pool = nil
-        queue.async { indexDirty = true; shownCache.removeAll() }
+        queue.async { indexDirty = true; shownCache.removeAll(); Recognizer.shared.results.removeAll() }
     }
 
     func scrolled() {
@@ -484,16 +459,16 @@ final class Snap {
         // scroll event the screen is read afresh.
         scrollQuietUntil = t + 0.3
         if target != nil { set(nil) }
-        aimed = nil
         outline.hide(fade: 0.05)
         guide.update(line: nil, trail: [])
         guard t - lastScroll > 0.2 else { return }
         lastScroll = t
+        gen += 1
         pool = nil
         queue.async { indexDirty = true; Recognizer.shared.results.removeAll(); shownCache.removeAll() }
     }
 
-    /// A lift followed by a touch within 150 ms is a blip in the touch reports, not a lift: it ends nothing.
+    /// A lift followed by a touch within `liftwait` ms is a blip in the touch reports, not a lift: it ends nothing.
     var pendingUp: DispatchWorkItem?
 
     func padDown(_ source: String = "helper") {
@@ -506,44 +481,37 @@ final class Snap {
         }
         if settings.log { say("pad down (\(source))") }
         gridAcc = .zero
-        gridT = 0
         touching = true
         // Focus starts on the target still outlined from the last touch, else where the pointer is.
         vp = target.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) } ?? pointer()
         placed = nil
-        touchedAt = now()
-        snap.queue.async { indexDirty = true; Recognizer.shared.results.removeAll() }
     }
 
     func padUp() {
-        let at = now()
+        if settings.liftWait == 0 { lift(); return }
         let item = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.pendingUp = nil
-            self.lift(at: at)
+            self.lift()
         }
         pendingUp?.cancel()
         pendingUp = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(settings.liftWait), execute: item)
     }
 
-    func lift(at: TimeInterval) {
+    /// The lift: the outlined target stays for `linger`, unchanged (frame chooses nothing while the thumb is off).
+    func lift() {
         if settings.log { say(String(format: "pad up (focus fed %.0f; raw input %@, %d movement values, %.0f; %d other)", fedTotal, RemoteHID.shared.live ? "live" : "not live", RemoteHID.shared.values, RemoteHID.shared.total, RemoteHID.shared.other)) }
         fedTotal = 0; RemoteHID.shared.total = 0; RemoteHID.shared.values = 0; RemoteHID.shared.other = 0
         touching = false
         gridAcc = .zero
-        activeUntil = Date().addingTimeInterval(settings.linger)
-        // A lift moves the thumb: keep the target from just before it.
-        let before = targetAt(at - 0.05)
-        if !sameTarget(before, target) {
-            if aimed != nil { aimed = before }
-            set(before)
-        }
+        activeUntil = Date().addingTimeInterval(linger)
+        guide.update(line: nil, trail: [])
     }
 
     /// Whether the remote's movement now moves focus (true) or the pointer (false).
     func focusing() -> Bool {
-        guard settings.focus, settings.enabled, trustedNow, touching, !precision else { return false }
+        guard settings.enabled, trustedNow, touching, !precision else { return false }
         if let pl = pool, pl.editableAtPointer, let f = pl.editableFrame, f.contains(vp ?? pointer()) { return false }
         return true
     }
@@ -551,8 +519,8 @@ final class Snap {
     func feed(_ dx: CGFloat, _ dy: CGFloat) {
         fedTotal += abs(dx) + abs(dy)
         var v = vp ?? pointer()
-        v.x += dx * settings.focusGain
-        v.y += dy * settings.focusGain
+        v.x += dx
+        v.y += dy
         travel(dx, dy)
         let screens = NSScreen.screens.reduce(CGRect.null) { r, s in
             let h = NSScreen.screens.first?.frame.height ?? s.frame.height
@@ -566,8 +534,18 @@ final class Snap {
     /// The thumb's travel toward walk 2's next step. Focus movement adds to it (feed), and so does the free pointer's in
     /// editable text, where it drains faster (`textleak`), so a quick deliberate move steps out of the text.
     func travel(_ dx: CGFloat, _ dy: CGFloat) {
-        gridAcc.dx += dx * settings.focusGain
-        gridAcc.dy += dy * settings.focusGain
+        drain(now())
+        gridAcc.dx += dx
+        gridAcc.dy += dy
+    }
+
+    /// Drain the totals for the time since they last drained, whenever input arrives and every frame: movement made while
+    /// no frame chose (the screen being read afresh) drains as it would have, and is not spent all at once later.
+    func drain(_ t: TimeInterval) {
+        let dt = max(0, t - gridT)
+        gridT = t
+        let k = CGFloat(exp(-dt / (Double(leakMs) / 1000)))
+        gridAcc.dx *= k; gridAcc.dy *= k
     }
 
     func layer(_ down: Bool) {
@@ -610,32 +588,9 @@ final class Snap {
         }
     }
 
-    func targetAt(_ t: TimeInterval) -> Target? {
-        history.last(where: { $0.t <= t })?.target ?? nil
-    }
-
-    /// What a click now should hit: a press moves the thumb, so the target from 100 ms before.
-    func clickTarget() -> Target? {
-        let t = now()
-        if precision { return nil }
-        if let pl = pool, pl.editableAtPointer, t - pl.when < 0.3 {
-            let p = pointer()
-            if hypot(pl.at.x - p.x, pl.at.y - p.y) < 30 { return nil }
-        }
-        // A pane is a place, not a control: a click there goes where the pointer is.
-        guard t - touchedAt > 0.1 || !touching else { return target?.kind == .pane ? nil : target }
-        let c = history.contains(where: { $0.t <= t - 0.1 }) ? targetAt(t - 0.1) : target
-        return c?.kind == .pane ? nil : c
-    }
-
     func set(_ t: Target?) {
         if sameTarget(t, target) || (t == nil && target == nil) { target = t; return }
         target = t
-        challenger = nil
-        history.append((now(), t))
-        let cut = now() - 2
-        // Drop changes older than 2 s, keeping the last of them (it is the target as of any later moment).
-        if let i = history.lastIndex(where: { $0.t < cut }), i > 0 { history.removeFirst(i) }
         if settings.log {
             if let t = t {
                 say("\(mode): \(t.role) \"\(t.label)\" \(Int(t.frame.minX)),\(Int(t.frame.minY)) " +
@@ -658,7 +613,7 @@ final class Snap {
             let pp = pointer()
             motion.update(pp, t)
             let sp = motion.speed
-            if settings.line, sp > 40 {
+            if sp > 40 {
                 let d = CGVector(dx: motion.vel.dx / sp, dy: motion.vel.dy / sp)
                 let len = max(24, min(sp * 0.12, 120))
                 guide.update(line: (pp, CGPoint(x: pp.x + d.dx * len, y: pp.y + d.dy * len)),
@@ -670,25 +625,28 @@ final class Snap {
         }
         // Focus: the pool is read round the pointer's resting point while a target is outlined, round vp otherwise.
         let free = vp ?? pointer()
-        let p = settings.focus && touching ? (focusing() && target != nil ? placed ?? free : free) : pointer()
+        let p = touching ? (focusing() && target != nil ? placed ?? free : free) : pointer()
         guard active else {
             if target != nil { set(nil) }
-            aimed = nil
             outline.hide()
             guide.update(line: nil, trail: [])
             return
         }
+        // After a lift: the target stays as it was until the linger ends; nothing is chosen again.
+        guard touching else { return }
         if t < scrollQuietUntil { return }   // scrolling: no outline, no fetch
-        let radius = max(settings.reach, settings.far + 60) + 10
+        let radius = far + 70
         if !fetching, pool.map({ t - $0.when > 0.05 || hypot($0.at.x - p.x, $0.at.y - p.y) > 20 }) ?? true {
             fetching = true
+            let g = gen
             queue.async {
                 let t0 = DispatchTime.now()
                 let fresh = indexPool(at: p, radius: radius)
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1e6
                 DispatchQueue.main.async {
                     self.fetching = false
-                    self.pool = fresh
+                    // Begun before the screen changed (an app came forward mid-fetch): stale, dropped.
+                    if g == self.gen { self.pool = fresh }
                     self.scans += 1
                     self.scanMsTotal += ms
                     self.scanMsWorst = max(self.scanMsWorst, ms)
@@ -696,13 +654,8 @@ final class Snap {
             }
         }
         guard let pool = pool else { return }
-        var ghost = [(CGRect, CGFloat)]()
-        if settings.focus, touching {
-            let inText = pool.editableAtPointer && (pool.editableFrame.map { $0.contains(p) } ?? true)
-            ghost = chooseGrid(pool, p, t, inText: inText)
-        } else {
-            chooseSlow(pool, p, t)   // focus off, or after a lift: the nearest target
-        }
+        let inText = pool.editableAtPointer && (pool.editableFrame.map { $0.contains(p) } ?? true)
+        let ghost = chooseGrid(pool, p, t, inText: inText)
         // Focus: the pointer sits on the outlined target, or on vp where nothing is outlined.
         var cursorTo: CGPoint?
         if focusing() {
@@ -718,31 +671,27 @@ final class Snap {
         }
         // The beam (an arrow from the pointer along its motion) belongs to precision; here a faint outline on the next
         // target shows where the thumb's travel is heading.
-        if let tg = target, touching {
+        if let tg = target {
             if tg.kind == .pane && tg.frame.width < 4 { outline.hide(fade: 0.1) } else { outline.show(tg.frame, alpha: tg.kind == .pane ? 0.35 : 1) }
-        } else if target == nil || !touching {
-            if target == nil { outline.hide(fade: 0.1) }
+        } else {
+            outline.hide(fade: 0.1)
         }
-        let trail = settings.ghost && touching && target != nil ? ghost : []
-        guide.update(line: nil, trail: trail)
+        guide.update(line: nil, trail: target != nil ? ghost : [])
         if let c = cursorTo { placeCursor(c) }   // after the outline has been told where to go
-        if !touching, Date() >= activeUntil { outline.hide() }
     }
 
     /// Walk 2. No direction is read from the thumb's path: its travel goes into one running total per axis, each draining
     /// with `gridleak`, and a total that reaches the cost of the next target that way steps focus there. Along a row the
     /// next target is the nearest one ahead that shares the row (its extent across overlaps the row's), across rows the
     /// nearest that shares the column; a staggered layout falls back to the nearest ahead. A long empty stretch is a stop
-    /// of its own (a pane). Costs: `step`, plus the gap over `gain`, plus `leave` steps to leave a container.
+    /// of its own (a pane). Costs: `step`, plus the gap over `gain`. Leaving a pane or a window costs nothing extra.
     ///
     /// In editable text the pointer moves freely (slow moves place the caret) and nothing is outlined, but the thumb's
     /// travel still adds up, draining in `textleak` instead, so only a quick deliberate move steps out: from a stand-in
     /// for the field, past its own buttons.
     func chooseGrid(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval, inText: Bool) -> [(CGRect, CGFloat)] {
-        let dt = gridT > 0 ? min(0.5, t - gridT) : 0
-        gridT = t
-        let k = CGFloat(exp(-dt / (Double(inText ? settings.textLeak : settings.gridLeak) / 1000)))
-        gridAcc.dx *= k; gridAcc.dy *= k
+        leakMs = inText ? settings.textLeak : gridLeak
+        drain(t)
         var from: Target?   // where the next step starts, when not the outlined target: the text field's stand-in
         if inText {
             guard let f = pool.editableFrame else { gridAcc = .zero; return [] }
@@ -750,9 +699,15 @@ final class Snap {
             // itself on one frame and nothing on the next while the caret was placed).
             set(pool.targets.first { $0.kind == .control && $0.frame != f && f.contains($0.frame) && $0.frame.contains(p) })
             from = Target(frame: f, role: textStandIn, label: "", kind: .control)
-        } else if target == nil {   // nothing in focus yet: the nearest target, as at rest
-            chooseSlow(pool, p, t)
-            if target == nil { gridAcc = .zero; return [] }
+        } else if target == nil {   // nothing in focus yet: the nearest target
+            chooseNearest(pool, p)
+            if target == nil {
+                // Nothing near. walkall 1: focus rests where the pointer is, a stop like a pane's, and walks on from
+                // there; 0: the pointer moves freely until it comes near something.
+                guard settings.walkAll, let win = pool.windows.first(where: { $0.frame.contains(p) }) else { gridAcc = .zero; return [] }
+                set(Target(frame: reportedPane(pool, at: p, in: win) ?? CGRect(x: p.x - 1, y: p.y - 1, width: 2, height: 2),
+                           role: "pane", label: "", kind: .pane, at: p))
+            }
         }
         mode = "walk"
         for _ in 0..<4 {   // a fast swipe may cross several targets in one frame
@@ -777,7 +732,6 @@ final class Snap {
                     vp = restPoint(next)
                 }
                 set(next)
-                aimed = next
                 if settings.log { say("grid: \(next.role) \"\(next.label.prefix(60))\" \(shownKey(next))") }
                 // The quick move that left the text is spent on that one step: what is left of it would go on stepping
                 // under the slower drain outside the text (one flick ran out of the prompt box to the side panel).
@@ -853,7 +807,7 @@ final class Snap {
             let from = inside ? anchorAlong : curAlong.hi
             guard mid > (inside ? anchorAlong : (curAlong.lo + curAlong.hi) / 2) + 2, ca.hi > from - 1 else { continue }
             let gap = max(0, ca.lo - from)
-            guard gap <= settings.far else { continue }
+            guard gap <= far else { continue }
             let (x0, x1) = across(c.frame)
             let off = x1 < bandLo ? bandLo - x1 : (x0 > bandHi ? x0 - bandHi : 0)   // 0: shares the row
             let score = gap + 3 * off
@@ -862,93 +816,39 @@ final class Snap {
         // A long empty stretch before the next target, or to the edge of the window on top, is a stop of its own: a
         // resting point in its middle with no outline (the pointer marks it), so a scroll goes there. Only from a real
         // target: from such a point the next step goes on to what lies beyond.
-        if settings.gapStop > 0, cur.kind != .pane {
+        if cur.kind != .pane {
             var end = best.map { curAlong.hi + $0.gap }
             if end == nil, let w = pool.windows.first(where: { $0.frame.contains(anchor) }) { end = along(w.frame).hi }
-            if let e = end, e - curAlong.hi > settings.gapStop {
+            if let e = end, e - curAlong.hi > gapStop {
                 let m = (curAlong.hi + e) / 2
                 let pt = horizontal ? CGPoint(x: d.dx > 0 ? m : -m, y: anchor.y) : CGPoint(x: anchor.x, y: d.dy > 0 ? m : -m)
                 let blocked = pool.targets.contains { ($0.kind == .control || $0.kind == .row) && $0.frame.contains(pt) }
                 if !blocked, let win = pool.windows.first(where: { $0.frame.contains(pt) }) {
                     return (Target(frame: reportedPane(pool, at: pt, in: win) ?? CGRect(x: pt.x - 1, y: pt.y - 1, width: 2, height: 2),
-                                   role: "pane", label: "", kind: .pane, at: pt), settings.step)
+                                   role: "pane", label: "", kind: .pane, at: pt), step)
                 }
             }
         }
         guard let b = best else { return nil }
-        // Stepping into another window (another app, the menu bar) costs `leaveapp` steps more; leaving the smallest
-        // pane the current target is in, within its window, `leave` steps more.
-        let to = CGPoint(x: b.t.frame.midX, y: b.t.frame.midY)
-        let winFrom = pool.windows.first { $0.frame.contains(anchor) }, winTo = pool.windows.first { $0.frame.contains(to) }
-        let climb: CGFloat
-        if winFrom?.pid != winTo?.pid || winFrom?.frame != winTo?.frame {
-            climb = settings.leaveApp * settings.step
-        } else {
-            let box = pool.containers.filter { $0.contains(anchor) }.min(by: { $0.width * $0.height < $1.width * $1.height })
-            climb = box.map { $0.contains(to) ? 0 : settings.leave * settings.step } ?? 0
-        }
-        return (b.t, settings.step + b.gap / settings.gain + climb)
+        return (b.t, step + b.gap / gain)
     }
 
 
-    /// With nothing to step from (a first touch with nothing outlined, the linger after a lift, focus off): keep the
-    /// target the last step went to (until the pointer moves into another target), else the nearest target within reach.
-    func chooseSlow(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) {
+    /// With nothing in focus yet (a first touch with nothing outlined): the target the pointer is in (the smallest, after
+    /// the nesting rules), else the nearest within `rest`; with nothing that near, none (focus rests where it is: a chat,
+    /// a document, a place to put the pointer before scrolling). Over editable text, none.
+    func chooseNearest(_ pool: Pool, _ p: CGPoint) {
         mode = "slow"
         let kept = dedupe(pool.targets, at: p)
-        let keepFor = settings.always ? max(settings.reach, settings.rest) : settings.reach
-        if let a = aimed, !pool.editableAtPointer, kept.contains(where: { sameTarget($0, a) }), distance(p, a.frame) <= keepFor,
-           !kept.contains(where: { $0.frame.contains(p) && !sameTarget($0, a) }) {
-            if !sameTarget(target, a) { set(a) }
-            return
-        }
-        aimed = nil
         if pool.editableAtPointer, !kept.contains(where: { $0.frame.contains(p) && !editableRoles.contains($0.role) }) {
             set(nil)
             return
         }
-        // Always: the nearest target within 400 points, over text, documents and images too (only editable text is
-        // exact); otherwise within reach, and exact over text, documents and images.
-        // With nothing interactive within `rest`, focus rests where it is, unoutlined (a chat, a document: a place to
-        // put the pointer before scrolling).
-        let limit = settings.always ? max(settings.reach, settings.rest) : settings.reach
-        let near = kept.filter { distance(p, $0.frame) <= limit }.map { ($0, score($0, p)) }.sorted { $0.1 < $1.1 }
-        if near.isEmpty || (!settings.always && pool.exactAtPointer && !near.contains(where: { $0.0.frame.contains(p) })) {
-            set(nil)
+        if let inside = kept.filter({ $0.frame.contains(p) }).min(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
+            set(inside)
             return
         }
-        choose(from: near, at: p)
-    }
-
-    /// Steadiness (no hint app has this; a tracking pointer needs it): keep the current target while the pointer is on
-    /// or near it and it is still a candidate; switch to a better one only when it wins by a margin on two scans in a
-    /// row; switch at once when the current one is gone.
-    var challenger: Target?
-    let keepNear: CGFloat = 6
-
-    func choose(from list: [(Target, CGFloat)], at p: CGPoint) {
-        let best = list[0]
-        // The pointer inside a target wins outright (the smallest such, after the nesting rules).
-        if let inside = list.filter({ $0.0.frame.contains(p) }).min(by: { $0.0.frame.width * $0.0.frame.height < $1.0.frame.width * $1.0.frame.height }) {
-            set(inside.0)
-            return
-        }
-        guard let cur = target, let mine = list.first(where: { sameTarget($0.0, cur) }) else {
-            set(best.0)
-            return
-        }
-        // Steadiness scaled to the current target's size: a small icon yields at once, a big row holds a little.
-        let size = min(cur.frame.width, cur.frame.height)
-        let hold = min(keepNear, size * 0.25), win = max(2, size * 0.2)
-        if sameTarget(best.0, cur) || distance(p, cur.frame) <= hold || best.1 > mine.1 - win {
-            challenger = nil
-            return
-        }
-        if sameTarget(challenger, best.0) {
-            set(best.0)
-        } else {
-            challenger = best.0
-        }
+        set(kept.filter { distance(p, $0.frame) <= rest }.min { score($0, p) < score($1, p) })
     }
 
     func report() {
@@ -961,23 +861,14 @@ final class Snap {
 var trustedNow = false
 let snap = Snap()
 
-// MARK: - Moving the click (event tap)
+// MARK: - The event tap: the remote's movement, clicks and scrolls
 
 let myTag: Int64 = 0x5359_4E44   // "SYND": events this program posts carry it, so the tap lets them pass
-var held: (down: CGEvent, type: CGEventType, at: CGPoint, timer: DispatchWorkItem)?
 var tapPort: CFMachPort?
 
 func post(_ e: CGEvent) {
     e.setIntegerValueField(.eventSourceUserData, value: myTag)
     e.post(tap: .cgSessionEventTap)
-}
-
-func releaseHeld(redirect: Bool) {
-    guard let h = held else { return }
-    h.timer.cancel()
-    held = nil
-    if redirect { h.down.location = h.at }
-    post(h.down)
 }
 
 func moveCursor(to p: CGPoint) {
@@ -1000,29 +891,18 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
     }
     switch type {
     case .leftMouseDown, .rightMouseDown:
-        // A click while the remote is in use, with a target the pointer is not already on: hold the button-down
-        // briefly. The remote's click sends its button-up straight after; a drag does not (it moves first).
-        guard snap.active, held == nil, let t = snap.clickTarget(), !t.frame.contains(e.location) else { return e }
-        let at = CGPoint(x: t.frame.midX, y: t.frame.midY)
-        let item = DispatchWorkItem { releaseHeld(redirect: false) }
-        held = (e.copy()!, type, at, item)
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(settings.holdMs), execute: item)
-        return nil
-    case .leftMouseUp, .rightMouseUp:
-        guard let h = held, (type == .leftMouseUp) == (h.type == .leftMouseDown) else {
-            if snap.active { DispatchQueue.main.async { snap.clicked() } }
-            return e
+        // A press lands where the pointer is. Logged with what was outlined, to see any press that differs from it.
+        if snap.active, settings.log {
+            let p = e.location, t = snap.target
+            DispatchQueue.main.async {
+                say("press at \(Int(p.x)),\(Int(p.y)); outlined " + (t.map { "\($0.role) \"\($0.label.prefix(40))\" \(shownKey($0))" + ($0.frame.insetBy(dx: -1, dy: -1).contains(p) ? "" : " (pointer off it)") } ?? "none"))
+            }
         }
-        let at = h.at
-        releaseHeld(redirect: true)
-        e.location = at
-        if settings.log { say("click moved to \(Int(at.x)),\(Int(at.y))") }
-        DispatchQueue.main.async { snap.clicked() }
-        snap.queue.async { indexDirty = true; Recognizer.shared.results.removeAll() }
-        DispatchQueue.main.async { moveCursor(to: at) }
+        return e
+    case .leftMouseUp, .rightMouseUp:
+        if snap.active { DispatchQueue.main.async { snap.clicked() } }
         return e
     case .mouseMoved:
-        if held != nil { releaseHeld(redirect: false) }
         // Focus: the remote's movement moves focus, not the pointer (snap places the pointer itself).
         if snap.focusing() {
             // The receiver's own movement (raw input) moves focus when it is read; else these events' deltas do.
@@ -1040,7 +920,6 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
         }
         return e
     case .leftMouseDragged, .rightMouseDragged:
-        if held != nil { releaseHeld(redirect: false) }
         if snap.touching { snap.vp = e.location }
         return e
     case .scrollWheel:
@@ -1085,7 +964,7 @@ func begin() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { begin() }
         return
     }
-    say("snapping on (reach \(Int(settings.reach)) pt, linger \(settings.linger) s)")
+    say("snapping on")
 }
 
 func waitForTrust() {
