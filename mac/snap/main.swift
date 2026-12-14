@@ -45,6 +45,8 @@ struct Settings {
     var line = true
     var ghost = true
     var walk = true
+    var grid = false              // walk 2: thumb travel steps along a row and between rows, one running total per axis
+    var gridLeak: Int = 250       // ms: how fast each axis's total drains, so jitter never adds up to a step
     var step: CGFloat = 30
     var decay: CGFloat = 0.85
     var textFlick: CGFloat = 1600
@@ -76,6 +78,8 @@ struct Settings {
         if d.object(forKey: "line") != nil { s.line = d.bool(forKey: "line") }
         if d.object(forKey: "ghost") != nil { s.ghost = d.bool(forKey: "ghost") }
         if d.object(forKey: "walk") != nil { s.walk = d.bool(forKey: "walk") }
+        if d.object(forKey: "grid") != nil { s.grid = d.bool(forKey: "grid") }
+        if d.object(forKey: "gridleak") != nil { s.gridLeak = max(20, min(5000, d.integer(forKey: "gridleak"))) }
         if d.object(forKey: "step") != nil { s.step = CGFloat(max(4, min(200, d.double(forKey: "step")))) }
         if d.object(forKey: "decay") != nil { s.decay = CGFloat(max(0.3, min(1, d.double(forKey: "decay")))) }
         if d.object(forKey: "gain") != nil { s.gain = CGFloat(max(0.5, min(20, d.double(forKey: "gain")))) }
@@ -592,6 +596,8 @@ final class Snap {
     var turnSince: TimeInterval = 0
     var turnFrom = CGPoint.zero   // where focus was when the new direction appeared
     var walkEnded: TimeInterval = 0   // when the latest walk ended
+    var gridAcc = CGVector.zero       // walk 2: travel not yet spent on a step, per axis
+    var gridT: TimeInterval = 0
     var placedAt: TimeInterval = 0
     var awayLogged: TimeInterval = 0
     // Focus (focus 1): while the thumb is on the touchpad the remote's movement moves a point of its own (vp), not the
@@ -690,6 +696,8 @@ final class Snap {
             return
         }
         if settings.log { say("pad down (\(source))") }
+        gridAcc = .zero
+        gridT = 0
         touching = true
         // Focus is where the last jump left it; if the pointer drifted before this touch reached snap, put it back.
         vp = restAnchor ?? target.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) } ?? pointer()
@@ -719,6 +727,7 @@ final class Snap {
         let walking = run != nil
         run = nil
         if walking { walkEnded = now() }
+        gridAcc = .zero
         restAnchor = nil
         activeUntil = Date().addingTimeInterval(settings.linger)
         // A lift moves the thumb: keep the target from just before it.
@@ -742,6 +751,8 @@ final class Snap {
         var v = vp ?? pointer()
         v.x += dx * settings.focusGain
         v.y += dy * settings.focusGain
+        gridAcc.dx += dx * settings.focusGain
+        gridAcc.dy += dy * settings.focusGain
         let screens = NSScreen.screens.reduce(CGRect.null) { r, s in
             let h = NSScreen.screens.first?.frame.height ?? s.frame.height
             return r.union(CGRect(x: s.frame.minX, y: h - s.frame.maxY, width: s.frame.width, height: s.frame.height))
@@ -894,8 +905,13 @@ final class Snap {
         guard let pool = pool else { return }
         var ghost = [(CGRect, CGFloat)]()
         if walking {
-            let w = chooseWalk(pool, p, t)
-            if w.walking { ghost = w.ghost } else { chooseSlow(pool, p, t) }
+            let inText = pool.editableAtPointer && (pool.editableFrame.map { $0.contains(p) } ?? true)
+            if settings.grid, touching, !inText {
+                ghost = chooseGrid(pool, p, t)
+            } else {
+                let w = chooseWalk(pool, p, t)
+                if w.walking { ghost = w.ghost } else { chooseSlow(pool, p, t) }
+            }
         } else if settings.ahead > 0, let d = motion.direction, let g = chooseFast(pool.targets, p, d) {
             ghost = g.ghost.map { [$0] } ?? []
             lastFast = t
@@ -966,6 +982,105 @@ final class Snap {
     /// After a jump, a small straight nudge starts one too, from the target the pointer rests on. Over editable text
     /// only a deliberate flick starts one (slow moves there place the caret), and it leaves the text for what is beyond.
     /// Returns walking false when there is no line (the slow rule then runs).
+    /// Walk 2. No direction is read from the thumb's path: its travel goes into one running total per axis, each draining
+    /// with `gridleak`, and a total that reaches the cost of the next target that way steps focus there. Along a row the
+    /// next target is the nearest one ahead that shares the row (its extent across overlaps the row's), across rows the
+    /// nearest that shares the column; a staggered layout falls back to the nearest ahead. A long empty stretch is a stop
+    /// of its own (a pane). Costs as for a walk: `step`, plus the gap over `gain`, plus `leave` steps to leave a container.
+    func chooseGrid(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) -> [(CGRect, CGFloat)] {
+        let dt = gridT > 0 ? min(0.5, t - gridT) : 0
+        gridT = t
+        let k = CGFloat(exp(-dt / (Double(settings.gridLeak) / 1000)))
+        gridAcc.dx *= k; gridAcc.dy *= k
+        if target == nil {   // nothing in focus yet: the nearest target, as at rest
+            chooseSlow(pool, p, t)
+            if target == nil { gridAcc = .zero; return [] }
+        }
+        mode = "walk"
+        for _ in 0..<4 {   // a fast swipe may cross several targets in one frame
+            guard let cur = target else { break }
+            let order: [Int] = abs(gridAcc.dx) >= abs(gridAcc.dy) ? [0, 1] : [1, 0]
+            var stepped = false
+            for axis in order {
+                let a = axis == 0 ? gridAcc.dx : gridAcc.dy
+                guard abs(a) > 0.5 else { continue }
+                let d = axis == 0 ? CGVector(dx: a > 0 ? 1 : -1, dy: 0) : CGVector(dx: 0, dy: a > 0 ? 1 : -1)
+                guard let (next, cost) = gridNext(pool, from: cur, dir: d) else {
+                    if axis == 0 { gridAcc.dx = 0 } else { gridAcc.dy = 0 }   // nothing that way: no credit builds up
+                    continue
+                }
+                guard abs(a) >= cost else { continue }
+                if axis == 0 { gridAcc.dx -= d.dx * cost } else { gridAcc.dy -= d.dy * cost }
+                lastDir = d
+                lastFast = t
+                set(next)
+                aimed = next
+                if settings.log { say("grid: \(next.role) \"\(next.label.prefix(60))\" \(shownKey(next))") }
+                stepped = true
+                break
+            }
+            if !stepped { break }
+        }
+        // The trail: the next target along the leading axis, stronger as its total nears the cost.
+        guard let cur = target else { return [] }
+        let lead = abs(gridAcc.dx) >= abs(gridAcc.dy)
+        let a = lead ? gridAcc.dx : gridAcc.dy
+        guard abs(a) > 0.5 else { return [] }
+        let d = lead ? CGVector(dx: a > 0 ? 1 : -1, dy: 0) : CGVector(dx: 0, dy: a > 0 ? 1 : -1)
+        guard let (next, cost) = gridNext(pool, from: cur, dir: d) else { return [] }
+        return [(next.frame, 0.2 + 0.5 * min(1, abs(a) / cost))]
+    }
+
+    /// The next target from `cur` one way along an axis, and the travel that reaches it.
+    func gridNext(_ pool: Pool, from cur: Target, dir d: CGVector) -> (Target, CGFloat)? {
+        let horizontal = d.dx != 0
+        let anchor = placed.flatMap { cur.frame.insetBy(dx: -2, dy: -2).contains($0) ? $0 : nil } ?? restPoint(cur)
+        // The row (or column) is the current target's own extent across, narrowed round the pointer in a tall or wide one
+        // (a pane, a long row): a row of buttons beside a tall pane is not on every line through it.
+        let half = horizontal ? min(cur.frame.height, 40) / 2 : min(cur.frame.width, 120) / 2
+        let bandLo = (horizontal ? anchor.y : anchor.x) - half, bandHi = (horizontal ? anchor.y : anchor.x) + half
+        func along(_ r: CGRect) -> (lo: CGFloat, hi: CGFloat) {
+            let (a, b) = horizontal ? (r.minX, r.maxX) : (r.minY, r.maxY)
+            return d.dx + d.dy > 0 ? (a, b) : (-b, -a)
+        }
+        func across(_ r: CGRect) -> (CGFloat, CGFloat) { horizontal ? (r.minY, r.maxY) : (r.minX, r.maxX) }
+        let curAlong = along(cur.frame)
+        var cands = dedupe(pool.targets, at: anchor)
+        if let inner = pool.targets.filter({ $0.frame.contains(anchor) }).min(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
+            for t in pool.targets where !sameTarget(t, inner) && inner.frame.insetBy(dx: -1, dy: -1).contains(t.frame)
+                && !cands.contains(where: { sameTarget($0, t) }) { cands.append(t) }
+        }
+        var best: (t: Target, gap: CGFloat, off: CGFloat)?
+        for c in cands where !sameTarget(c, cur) && !c.frame.contains(anchor) {
+            let ca = along(c.frame)
+            let mid = (ca.lo + ca.hi) / 2, curMid = (curAlong.lo + curAlong.hi) / 2
+            guard mid > curMid + 2, ca.hi > curAlong.hi - 1 else { continue }   // ahead
+            let gap = max(0, ca.lo - curAlong.hi)
+            guard gap <= settings.far else { continue }
+            let (x0, x1) = across(c.frame)
+            let off = x1 < bandLo ? bandLo - x1 : (x0 > bandHi ? x0 - bandHi : 0)   // 0: shares the row
+            let score = gap + 3 * off
+            if best == nil || score < best!.gap + 3 * best!.off { best = (c, gap, off) }
+        }
+        // A long empty stretch before the next target, or to the window's edge, is a pane stop.
+        let gapAhead = best?.gap ?? .infinity
+        if settings.gapStop > 0, gapAhead > settings.gapStop {
+            let start = curAlong.hi + 30
+            let pt = horizontal ? CGPoint(x: d.dx > 0 ? start : -start, y: anchor.y) : CGPoint(x: anchor.x, y: d.dy > 0 ? start : -start)
+            if let r = paneRect(pool, around: pt, horizontal: horizontal), !r.contains(anchor), !sameTarget(cur, Target(frame: r, role: "pane", label: "", kind: .pane)) {
+                let ra = along(r)
+                if ra.hi - max(ra.lo, curAlong.hi) > settings.gapStop {
+                    return (Target(frame: r, role: "pane", label: "", kind: .pane), settings.step + max(0, ra.lo - curAlong.hi) / settings.gain)
+                }
+            }
+        }
+        guard let b = best else { return nil }
+        // Leaving the smallest container the current target is in costs `leave` steps more.
+        let box = pool.containers.filter { $0.contains(anchor) }.min(by: { $0.width * $0.height < $1.width * $1.height })
+        let climb: CGFloat = box.map { $0.contains(CGPoint(x: b.t.frame.midX, y: b.t.frame.midY)) ? 0 : settings.leave * settings.step } ?? 0
+        return (b.t, settings.step + b.gap / settings.gain + climb)
+    }
+
     func chooseWalk(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) -> (walking: Bool, ghost: [(CGRect, CGFloat)]) {
         let inText = pool.editableAtPointer && pool.editableFrame.map { $0.contains(p) } ?? pool.editableAtPointer
         if let d = motion.direction, !inText || motion.speed >= settings.textFlick {
@@ -1074,6 +1189,45 @@ final class Snap {
     /// pointer travel that reaches it: at least `step` more than the one before, or the gap between them over `gain`.
     /// The order climbs out through containers: first what lies ahead inside the smallest container round the origin
     /// (a row's own buttons), then inside the next (the pane it scrolls in), then the window, then the rest of the screen.
+    /// The empty area round a point, as seen: bounded by the controls and rows on each side (text inside it does not
+    /// bound it), by the window on top there, and by windows in front of that one. Nil when it is under 60 pt either way
+    /// or covered.
+    func paneRect(_ pool: Pool, around mid: CGPoint, horizontal: Bool) -> CGRect? {
+        let blocking = pool.targets.filter { $0.kind == .control || $0.kind == .row }
+        guard let top = pool.windows.first(where: { $0.frame.contains(mid) }) else { return nil }
+        let boxes = zip(pool.containers, pool.containerPids).filter { $0.1 == top.pid && $0.0.contains(mid) }.map { $0.0 }
+        guard let box0 = boxes.min(by: { $0.width * $0.height < $1.width * $1.height }) else { return nil }
+        let box = box0.intersection(top.frame)
+        guard !blocking.contains(where: { $0.frame.contains(mid) }) else { return nil }
+        var lo = box.minX, hi = box.maxX, top0 = box.minY, bot = box.maxY
+        // Across the line first (the stretch's own extent), then the other way within it.
+        if horizontal {
+            for t in blocking where t.frame.minY <= mid.y && t.frame.maxY >= mid.y {
+                if t.frame.maxX <= mid.x { lo = max(lo, t.frame.maxX) } else if t.frame.minX >= mid.x { hi = min(hi, t.frame.minX) }
+            }
+            for t in blocking where t.frame.maxX > lo && t.frame.minX < hi {
+                if t.frame.maxY <= mid.y { top0 = max(top0, t.frame.maxY) } else if t.frame.minY >= mid.y { bot = min(bot, t.frame.minY) }
+            }
+        } else {
+            for t in blocking where t.frame.minX <= mid.x && t.frame.maxX >= mid.x {
+                if t.frame.maxY <= mid.y { top0 = max(top0, t.frame.maxY) } else if t.frame.minY >= mid.y { bot = min(bot, t.frame.minY) }
+            }
+            for t in blocking where t.frame.maxY > top0 && t.frame.minY < bot {
+                if t.frame.maxX <= mid.x { lo = max(lo, t.frame.maxX) } else if t.frame.minX >= mid.x { hi = min(hi, t.frame.minX) }
+            }
+        }
+        // Windows in front of this one (the menu bar among them) trim the side they come in from.
+        for w in pool.windows.prefix(while: { $0.pid != top.pid || $0.frame != top.frame }) {
+            let r = CGRect(x: lo, y: top0, width: hi - lo, height: bot - top0)
+            guard w.frame.intersects(r) else { continue }
+            if w.frame.contains(mid) { return nil }
+            if w.frame.minX > mid.x { hi = min(hi, w.frame.minX) } else if w.frame.maxX < mid.x { lo = max(lo, w.frame.maxX) }
+            else if w.frame.minY > mid.y { bot = min(bot, w.frame.minY) } else { top0 = max(top0, w.frame.maxY) }
+        }
+        let r = CGRect(x: lo, y: top0, width: hi - lo, height: bot - top0)
+        return r.width >= 60 && r.height >= 60 ? r : nil
+    }
+
     /// An empty stretch of a window longer than `gapstop` along an axis-aligned line becomes a stop of its own (a pane:
     /// a chat, a message, a document with nothing to snap to on the line), between the targets either side of it or after
     /// the last one up to the window's edge, so a walk can land in it instead of jumping over it. Its frame is the empty
@@ -1086,41 +1240,7 @@ final class Snap {
         guard minGap > 0, horizontal || vertical else { return row }
         func at(_ f: CGFloat) -> CGPoint { CGPoint(x: o.x + d.dx * f, y: o.y + d.dy * f) }
         func along(_ p: CGPoint) -> CGFloat { (p.x - o.x) * d.dx + (p.y - o.y) * d.dy }
-        let blocking = pool.targets.filter { $0.kind == .control || $0.kind == .row }
-        func paneFrame(around mid: CGPoint) -> CGRect? {
-            guard let top = pool.windows.first(where: { $0.frame.contains(mid) }) else { return nil }
-            let boxes = zip(pool.containers, pool.containerPids).filter { $0.1 == top.pid && $0.0.contains(mid) }.map { $0.0 }
-            guard let box0 = boxes.min(by: { $0.width * $0.height < $1.width * $1.height }) else { return nil }
-            let box = box0.intersection(top.frame)
-            guard !blocking.contains(where: { $0.frame.contains(mid) }) else { return nil }
-            var lo = box.minX, hi = box.maxX, top0 = box.minY, bot = box.maxY
-            // Across the line first (the stretch's own extent), then the other way within it.
-            if horizontal {
-                for t in blocking where t.frame.minY <= mid.y && t.frame.maxY >= mid.y {
-                    if t.frame.maxX <= mid.x { lo = max(lo, t.frame.maxX) } else if t.frame.minX >= mid.x { hi = min(hi, t.frame.minX) }
-                }
-                for t in blocking where t.frame.maxX > lo && t.frame.minX < hi {
-                    if t.frame.maxY <= mid.y { top0 = max(top0, t.frame.maxY) } else if t.frame.minY >= mid.y { bot = min(bot, t.frame.minY) }
-                }
-            } else {
-                for t in blocking where t.frame.minX <= mid.x && t.frame.maxX >= mid.x {
-                    if t.frame.maxY <= mid.y { top0 = max(top0, t.frame.maxY) } else if t.frame.minY >= mid.y { bot = min(bot, t.frame.minY) }
-                }
-                for t in blocking where t.frame.maxY > top0 && t.frame.minY < bot {
-                    if t.frame.maxX <= mid.x { lo = max(lo, t.frame.maxX) } else if t.frame.minX >= mid.x { hi = min(hi, t.frame.minX) }
-                }
-            }
-            // Windows in front of this one (the menu bar among them) trim the side they come in from.
-            for w in pool.windows.prefix(while: { $0.pid != top.pid || $0.frame != top.frame }) {
-                let r = CGRect(x: lo, y: top0, width: hi - lo, height: bot - top0)
-                guard w.frame.intersects(r) else { continue }
-                if w.frame.contains(mid) { return nil }
-                if w.frame.minX > mid.x { hi = min(hi, w.frame.minX) } else if w.frame.maxX < mid.x { lo = max(lo, w.frame.maxX) }
-                else if w.frame.minY > mid.y { bot = min(bot, w.frame.minY) } else { top0 = max(top0, w.frame.maxY) }
-            }
-            let r = CGRect(x: lo, y: top0, width: hi - lo, height: bot - top0)
-            return r.width >= 60 && r.height >= 60 ? r : nil
-        }
+        func paneFrame(around mid: CGPoint) -> CGRect? { paneRect(pool, around: mid, horizontal: horizontal) }
         func stop(from a: CGFloat, to b: CGFloat, band: Int) -> (t: Target, f: CGFloat, lat: CGFloat, band: Int, fMax: CGFloat)? {
             guard let r = paneFrame(around: at((a + b) / 2)), !r.contains(o) else { return nil }
             let near = min(along(CGPoint(x: r.minX, y: r.minY)), along(CGPoint(x: r.maxX, y: r.maxY)))
