@@ -11,11 +11,11 @@
 //
 // While the thumb is on the touchpad the remote's movement does not move the pointer. Its travel goes into one running
 // total per axis, draining in 250 ms, and a total that reaches the cost of the next target that way steps the outline
-// there (walk 2: along a row, or to the next row); the pointer is placed on the outlined target. A first touch with
-// nothing outlined outlines the nearest target. Over editable text the pointer moves freely, and the totals drain in
-// textleak, so only a quick deliberate move steps out of the text. With Play/Pause held (precision) the pointer moves
-// freely, nothing is outlined, and a beam shows where it is heading. After a lift the outlined target stays for a
-// second, unchanged.
+// there and starts again from nothing (walk 2: along a row, or to the next row); the pointer is placed on the outlined
+// target. A first touch with nothing outlined outlines the nearest target. Over editable text the pointer moves freely,
+// and the totals drain in textleak, so only a quick deliberate move steps out of the text. With Play/Pause held
+// (precision) the pointer moves freely, nothing is outlined, and a beam shows where it is heading. After a lift the
+// outlined target stays for a second, unchanged.
 //
 // Settings (defaults write org.syndactyl.snap NAME VALUE; read every second): enabled (1), log (1: each change of
 // target), probe, textleak (ms, 10), cursorlag (ms, 35). The colour, width and halo of
@@ -615,7 +615,8 @@ final class Snap {
     }
 
     /// Walk 2. No direction is read from the thumb's path: its travel goes into one running total per axis, each draining
-    /// with `gridleak`, and a total that reaches the cost of the next target that way steps focus there. Along a row the
+    /// with `gridleak`, and a total that reaches the cost of the next target that way steps focus there and starts again
+    /// from nothing. Along a row the
     /// next target is the nearest one ahead that shares the row (its extent across overlaps the row's), across rows the
     /// nearest that shares the column; a staggered layout falls back to the nearest ahead. A long empty stretch is a stop
     /// of its own (a pane). Costs: `step`, plus the distance moved (along the row and off it) over `gain`. Leaving a pane
@@ -645,10 +646,10 @@ final class Snap {
             }
         }
         mode = "walk"
-        for _ in 0..<4 {   // a fast swipe may cross several targets in one frame
-            guard let cur = from ?? target else { break }
+        // A step spends the whole swipe so far: each step needs its full cost in fresh travel, so nothing runs on past
+        // where a step lands (out of a list's end, into another window, through a field).
+        if let cur = from ?? target {
             let order: [Int] = abs(gridAcc.dx) >= abs(gridAcc.dy) ? [0, 1] : [1, 0]
-            var stepped = false
             for axis in order {
                 let a = axis == 0 ? gridAcc.dx : gridAcc.dy
                 guard abs(a) > 0.5 else { continue }
@@ -658,24 +659,17 @@ final class Snap {
                     continue
                 }
                 guard abs(a) >= cost else { continue }
-                if axis == 0 { gridAcc.dx -= d.dx * cost } else { gridAcc.dy -= d.dy * cost }
+                gridAcc = .zero
                 lastDir = d
-                let leftText = from != nil
-                if leftText {   // out of the text: focus moves again, from the target stepped to
+                if from != nil {   // out of the text: focus moves again, from the target stepped to
                     from = nil
                     placed = nil
                     vp = restPoint(next)
                 }
                 set(next)
                 if settings.log { say("grid: \(next.role) \"\(next.label.prefix(60))\" \(shownKey(next))") }
-                // The move that leaves the text, or steps onto a field, is spent on that one step: what is left of it
-                // would go on stepping (one flick ran out of the prompt box to the side panel; others ran on through the
-                // prompt box before the pointer was seen in it).
-                if leftText || editableRoles.contains(next.role) { gridAcc = .zero; return [] }
-                stepped = true
-                break
+                return []
             }
-            if !stepped { break }
         }
         // The trail: the next target along the leading axis, stronger as its total nears the cost.
         guard let cur = from ?? target else { return [] }

@@ -16,13 +16,15 @@ each touch the board reports, and from the receiver's own movement, read as a HI
   target and each press to `~/Library/Logs/syndactyl/snap.log`), `textleak 10`, `cursorlag 35`, described
   below. Everything else is fixed in the code.
 - While the thumb is on the touchpad the remote's movement does not move the pointer. Its travel goes into one running
-  total per axis, draining in 250 ms (as input arrives, and every frame), and a total that reaches the cost of the next
-  target that way steps the outline there: along a row, or to the next row (the nearest that shares the column). A step
-  costs 30 points of travel plus the distance moved (along the row and off it) over 6; targets up to 800 points away count, and an empty
-  stretch longer than 150 points is a stop of its own (a pane, boxed when the app reports one). Leaving a pane or a
-  window costs nothing extra. The pointer is placed on the outlined target (`cursorlag` ms after the outline moves, so
-  the two arrive together). A first touch with nothing outlined outlines the nearest target within 80 points; with
-  nothing that near, focus rests where the pointer is (a stop like an empty stretch's) and walks from there. After a lift the outlined target stays for a second, unchanged.
+  total per axis, draining in 250 ms (as input arrives, and every frame), and a total that reaches the cost of the
+  next target that way steps the outline there and starts again from nothing (nothing runs on past a step): along a
+  row, or to the next row (the nearest that shares the column). A step costs 30 points of travel plus the distance
+  moved (along the row and off it) over 6; targets up to 800 points away count, and an empty stretch longer than 150
+  points is a stop of its own (a pane, boxed when the app reports one). Leaving a pane or a window costs nothing
+  extra. The pointer is placed on the outlined target (`cursorlag` ms after the outline moves, so the two arrive
+  together). A first touch with nothing outlined outlines the nearest target within 80 points; with nothing that near,
+  focus rests where the pointer is (a stop like an empty stretch's) and walks from there. After a lift the outlined
+  target stays for a second, unchanged.
 - Editable text: the pointer moves freely there (slow moves place the caret) and nothing is outlined. The travel still
   adds up, draining in `textleak` ms, so only a quick deliberate move steps out, past the field's own buttons.
 - Precision: with Play/Pause held the touchpad moves the pointer freely, nothing is outlined, and a beam shows where the
