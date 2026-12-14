@@ -798,8 +798,11 @@ final class Snap {
     /// The pane the app reports round a point: the smallest of its scroll areas and marked regions there that is smaller
     /// than the window, less any smaller one inside it along a side (a side panel inside a web app's main region). Nil
     /// when the app reports none: the stop is then a point, with no outline.
-    func reportedPane(_ pool: Pool, at pt: CGPoint, in window: CGRect) -> CGRect? {
-        let inWin = pool.containers.filter { window.contains($0) && $0.width * $0.height < window.width * window.height * 0.97 }
+    func reportedPane(_ pool: Pool, at pt: CGPoint, in window: WinInfo) -> CGRect? {
+        // Only the window on top's own panes: another app's pane behind it can lie inside its frame.
+        let w = window.frame
+        let inWin = zip(pool.containers, pool.containerPids).filter { $0.1 == window.pid }.map { $0.0 }
+            .filter { w.contains($0) && $0.width * $0.height < w.width * w.height * 0.97 }
         guard var r = inWin.filter({ $0.contains(pt) }).min(by: { $0.width * $0.height < $1.width * $1.height }) else { return nil }
         for c in inWin where !c.contains(pt) && r.insetBy(dx: -1, dy: -1).contains(c) {
             if c.height >= r.height * 0.8 {
@@ -865,7 +868,7 @@ final class Snap {
                 let pt = horizontal ? CGPoint(x: d.dx > 0 ? m : -m, y: anchor.y) : CGPoint(x: anchor.x, y: d.dy > 0 ? m : -m)
                 let blocked = pool.targets.contains { ($0.kind == .control || $0.kind == .row) && $0.frame.contains(pt) }
                 if !blocked, let win = pool.windows.first(where: { $0.frame.contains(pt) }) {
-                    return (Target(frame: reportedPane(pool, at: pt, in: win.frame) ?? CGRect(x: pt.x - 1, y: pt.y - 1, width: 2, height: 2),
+                    return (Target(frame: reportedPane(pool, at: pt, in: win) ?? CGRect(x: pt.x - 1, y: pt.y - 1, width: 2, height: 2),
                                    role: "pane", label: "", kind: .pane, at: pt), settings.step)
                 }
             }

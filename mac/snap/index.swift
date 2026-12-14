@@ -123,8 +123,12 @@ func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Target], node
         if let f = f, !clipHere.isNull {
             // Panes the app reports: its scroll areas, and the regions web content marks for screen readers (navigation,
             // main, a side panel), which web apps that report no scroll area still have.
-            if role == "AXScrollArea" || (role == "AXGroup" && ((attr(e, kAXSubroleAttribute) as? String)?.hasPrefix("AXLandmark") ?? false)),
-               clipHere.width > 40, clipHere.height > 40 { areas.append(clipHere) }
+            // (A region does not clip what is inside it, so its own frame is used, as far as it can be seen.)
+            if role == "AXScrollArea", clipHere.width > 40, clipHere.height > 40 { areas.append(clipHere) }
+            if role == "AXGroup", (attr(e, kAXSubroleAttribute) as? String)?.hasPrefix("AXLandmark") ?? false {
+                let seen = f.intersection(clipHere)
+                if seen.width > 40, seen.height > 40 { areas.append(seen) }
+            }
             // A modal: a native sheet, or a dialog in web content (role=dialog / alertdialog, the same in WebKit and
             // Chromium): only what is in it counts.
             if role == "AXSheet" {
