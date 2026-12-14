@@ -360,9 +360,13 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
         add(CGPoint(x: d.frame.midX, y: d.frame.midY))
     }
     var extra = 0
-    for w in wins where w.layer == 0 && extra < 2 && !w.frame.contains(p) && distance(p, w.frame) <= radius {
-        let c = CGPoint(x: w.frame.midX, y: w.frame.midY)
-        guard onTop(w.pid, w.frame, at: c, in: wins) else { continue }
+    // Other windows near the pointer, the ones behind the one under it included, read wherever a part of them can be
+    // seen (a window whose centre is covered still shows a strip: its targets are kept or dropped one by one by
+    // what is on top where each lies).
+    for w in wins where w.layer == 0 && extra < 2 && !(w.pid == ix.pid && w.frame == ix.frame) && distance(p, w.frame) <= radius {
+        let fr = [0.5, 0.15, 0.85, 0.3, 0.7].map { CGFloat($0) }
+        guard let c = fr.lazy.flatMap({ fy in fr.map { fx in CGPoint(x: w.frame.minX + w.frame.width * fx, y: w.frame.minY + w.frame.height * fy) } })
+            .first(where: { onTop(w.pid, w.frame, at: $0, in: wins) }) else { continue }
         let before = others.count
         add(c)
         if others.count > before { extra += 1 }
