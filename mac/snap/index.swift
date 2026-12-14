@@ -331,13 +331,14 @@ func dedupe(_ found: [Target], at p: CGPoint) -> [Target] {
 /// on the point the choice is made at), and whether p is over editable text.
 struct Pool {
     var targets: [Target]
-    var editableAtPointer = false
     var at: CGPoint
     var when: TimeInterval
-    var editableFrame: CGRect? = nil   // the editable text under the pointer
+    var editableFrame: CGRect? = nil   // the editable text the app finds under the pointer
     var containers: [CGRect] = []      // scroll areas, marked regions, windows and sheets: where a pane stop's box comes from
     var containerPids: [pid_t] = []    // the app each container belongs to
     var windows: [WinInfo] = []        // on screen, front to back: what lies over what
+    /// Whether pt is in editable text: the one test (the pointer moves freely there, and nothing is outlined).
+    func inText(_ pt: CGPoint) -> Bool { editableFrame?.contains(pt) ?? false }
 }
 
 func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
@@ -410,7 +411,6 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
         near += mine
     }
     // Editable text under the pointer: the pointer moves freely in it.
-    var editable = false
     var editableFrame: CGRect?
     let app = AXUIElementCreateApplication(ix.pid)
     AXUIElementSetMessagingTimeout(app, 0.05)
@@ -418,14 +418,14 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
     if AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &e) == .success, var cur = e {
         for _ in 0..<8 {
             let role = attr(cur, kAXRoleAttribute) as? String ?? ""
-            if editableRoles.contains(role) { editable = true; editableFrame = frameOf(cur); break }
+            if editableRoles.contains(role) { editableFrame = frameOf(cur); break }
             if stopRoles.contains(role) { break }
             guard let parent = attr(cur, kAXParentAttribute) else { break }
             cur = parent as! AXUIElement
         }
     }
     if settings.probe {
-        say("probe at \(Int(p.x)),\(Int(p.y)): \(ix.targets.count) indexed, \(others.count) more windows, \(near.count) near\(editable ? ", editable" : "")")
+        say("probe at \(Int(p.x)),\(Int(p.y)): \(ix.targets.count) indexed, \(others.count) more windows, \(near.count) near\(editableFrame != nil ? ", editable" : "")")
     }
     var containers = [CGRect](), owners = [pid_t]()
     for x in [ix] + others {
@@ -433,6 +433,6 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
         containers += mine
         owners += Array(repeating: x.pid, count: mine.count)
     }
-    return Pool(targets: near, editableAtPointer: editable, at: p, when: now,
+    return Pool(targets: near, at: p, when: now,
                 editableFrame: editableFrame, containers: containers, containerPids: owners, windows: wins)
 }

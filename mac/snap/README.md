@@ -13,8 +13,8 @@ each touch the board reports, and from the receiver's own movement, read as a HI
   on macOS 27 the list is called "Device Control and Data Access"). A rebuild signed ad hoc needs it granted again:
   remove the old entry and add the new app.
 - Settings, read every second (`defaults write org.syndactyl.snap NAME VALUE`): `enabled 1`, `log 1` (each change of
-  target and each press to `~/Library/Logs/syndactyl/snap.log`), `textleak 10`, `cursorlag 35`, `liftwait 150`,
-  `walkall 0`, described below. Everything else is fixed in the code.
+  target and each press to `~/Library/Logs/syndactyl/snap.log`), `textleak 10`, `cursorlag 35`, described
+  below. Everything else is fixed in the code.
 - While the thumb is on the touchpad the remote's movement does not move the pointer. Its travel goes into one running
   total per axis, draining in 250 ms (as input arrives, and every frame), and a total that reaches the cost of the next
   target that way steps the outline there: along a row, or to the next row (the nearest that shares the column). A step
@@ -22,15 +22,13 @@ each touch the board reports, and from the receiver's own movement, read as a HI
   stretch longer than 150 points is a stop of its own (a pane, boxed when the app reports one). Leaving a pane or a
   window costs nothing extra. The pointer is placed on the outlined target (`cursorlag` ms after the outline moves, so
   the two arrive together). A first touch with nothing outlined outlines the nearest target within 80 points; with
-  nothing that near the pointer moves freely, or, with `walkall 1`, focus rests where the pointer is and walks from
-  there. After a lift the outlined target stays for a second, unchanged.
+  nothing that near, focus rests where the pointer is (a stop like an empty stretch's) and walks from there. After a lift the outlined target stays for a second, unchanged.
 - Editable text: the pointer moves freely there (slow moves place the caret) and nothing is outlined. The travel still
   adds up, draining in `textleak` ms, so only a quick deliberate move steps out, past the field's own buttons.
 - Precision: with Play/Pause held the touchpad moves the pointer freely, nothing is outlined, and a beam shows where the
   pointer is heading. The receiver announces the layer; the helper passes it on.
 - A faint outline on the next target along the leading axis, stronger as its total nears the cost.
-- A lift followed by a touch within `liftwait` ms is a blip in the touch reports, not a lift (0: every lift ends the
-  touch at once; the receiver debounces lifts too). A touch on the Mac's own trackpad stops snapping at once; another
+- A lift ends the touch at once: the receiver already joins a touch split by a short gap in its reports. A touch on the Mac's own trackpad stops snapping at once; another
   app coming forward clears the outline, and a read of the screen begun before it is dropped.
 - Raw input: focus is moved by the receiver's own movement (before macOS accelerates it, and only the remote's) when
   Input Monitoring is allowed; otherwise by the pointer events' deltas.

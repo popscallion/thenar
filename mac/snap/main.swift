@@ -18,7 +18,7 @@
 // second, unchanged.
 //
 // Settings (defaults write org.syndactyl.snap NAME VALUE; read every second): enabled (1), log (1: each change of
-// target), probe, textleak (ms, 10), cursorlag (ms, 35), liftwait (ms, 150), walkall (0). The colour, width and halo of
+// target), probe, textleak (ms, 10), cursorlag (ms, 35). The colour, width and halo of
 // the outline: color, width, halo.
 
 import AppKit
@@ -43,8 +43,6 @@ struct Settings {
     var probe = false
     var textLeak: Int = 10        // ms: the drain in editable text, so only a quick deliberate move steps out of it
     var cursorLag: Int = 35       // ms the pointer waits after the outline moves, so the two arrive on screen together
-    var liftWait: Int = 150       // ms a lift waits for a touch that would make it a blip (0: a lift ends the touch at once)
-    var walkAll = false           // 1: with nothing near, focus rests where the pointer is and walks from there
 
     static func read() -> Settings {
         let d = UserDefaults.standard   // the app's own domain, org.syndactyl.snap
@@ -54,8 +52,6 @@ struct Settings {
         if d.object(forKey: "probe") != nil { s.probe = d.bool(forKey: "probe") }
         if d.object(forKey: "textleak") != nil { s.textLeak = max(5, min(5000, d.integer(forKey: "textleak"))) }
         if d.object(forKey: "cursorlag") != nil { s.cursorLag = max(0, min(200, d.integer(forKey: "cursorlag"))) }
-        if d.object(forKey: "liftwait") != nil { s.liftWait = max(0, min(500, d.integer(forKey: "liftwait"))) }
-        if d.object(forKey: "walkall") != nil { s.walkAll = d.bool(forKey: "walkall") }
         return s
     }
 }
@@ -424,8 +420,6 @@ final class Snap {
         if settings.log { say("stop: \(why)") }
         touching = false
         activeUntil = .distantPast
-        pendingUp?.cancel()
-        pendingUp = nil
         gen += 1
         pool = nil
         set(nil)
@@ -472,17 +466,10 @@ final class Snap {
         queue.async { indexDirty = true; Recognizer.shared.results.removeAll(); shownCache.removeAll() }
     }
 
-    /// A lift followed by a touch within `liftwait` ms is a blip in the touch reports, not a lift: it ends nothing.
-    var pendingUp: DispatchWorkItem?
-
+    /// The thumb landed. (The receiver already joins a touch split by a short gap in its reports, so a lift here is a
+    /// lift.)
     func padDown(_ source: String = "helper") {
-        if touching, pendingUp == nil { return }   // already down (raw input saw the thumb first)
-        if let p = pendingUp {
-            p.cancel()
-            pendingUp = nil
-            if settings.log { say("pad blip") }
-            return
-        }
+        if touching { return }   // already down (raw input saw the thumb first)
         if settings.log { say("pad down (\(source))") }
         gridAcc = .zero
         touching = true
@@ -491,17 +478,7 @@ final class Snap {
         placed = nil
     }
 
-    func padUp() {
-        if settings.liftWait == 0 { lift(); return }
-        let item = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
-            self.pendingUp = nil
-            self.lift()
-        }
-        pendingUp?.cancel()
-        pendingUp = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(settings.liftWait), execute: item)
-    }
+    func padUp() { lift() }
 
     /// The lift: the outlined target stays for `linger`, unchanged (frame chooses nothing while the thumb is off).
     func lift() {
@@ -516,7 +493,7 @@ final class Snap {
     /// Whether the remote's movement now moves focus (true) or the pointer (false).
     func focusing() -> Bool {
         guard settings.enabled, trustedNow, touching, !precision else { return false }
-        if let pl = pool, pl.editableAtPointer, let f = pl.editableFrame, f.contains(vp ?? pointer()) { return false }
+        if let pl = pool, pl.inText(vp ?? pointer()) { return false }
         return true
     }
 
@@ -659,7 +636,7 @@ final class Snap {
             }
         }
         guard let pool = pool else { return }
-        let inText = pool.editableAtPointer && (pool.editableFrame.map { $0.contains(p) } ?? true)
+        let inText = pool.inText(p)
         let ghost = chooseGrid(pool, p, t, inText: inText)
         // Focus: the pointer sits on the outlined target, or on vp where nothing is outlined.
         var cursorTo: CGPoint?
@@ -710,12 +687,9 @@ final class Snap {
         } else if target == nil {   // nothing in focus yet: the nearest target
             chooseNearest(pool, p)
             if target == nil {
-                // Nothing near. walkall 1: focus rests where the pointer is, a stop like a pane's, and walks on from
-                // there; 0: the pointer moves freely until it comes near something.
-                // Never over editable text (the pointer moves freely there; a stop made there alternated with the text
-                // every frame where the field's own frame and the hit test disagreed).
-                guard settings.walkAll, !pool.editableAtPointer,
-                      let win = pool.windows.first(where: { $0.frame.contains(p) }) else { gridAcc = .zero; return [] }
+                // Nothing near: focus rests where the pointer is, a stop like a pane's, and walks on from there.
+                // (Off every window, on the desktop, the pointer moves freely.)
+                guard let win = pool.windows.first(where: { $0.frame.contains(p) }) else { gridAcc = .zero; return [] }
                 set(Target(frame: reportedPane(pool, at: p, in: win) ?? CGRect(x: p.x - 1, y: p.y - 1, width: 2, height: 2),
                            role: "pane", label: "", kind: .pane, at: p))
             }
@@ -847,14 +821,10 @@ final class Snap {
 
     /// With nothing in focus yet (a first touch with nothing outlined): the target the pointer is in (the smallest, after
     /// the nesting rules), else the nearest within `rest`; with nothing that near, none (focus rests where it is: a chat,
-    /// a document, a place to put the pointer before scrolling). Over editable text, none.
+    /// a document, a place to put the pointer before scrolling). Never called over editable text (chooseGrid).
     func chooseNearest(_ pool: Pool, _ p: CGPoint) {
         mode = "slow"
         let kept = dedupe(pool.targets, at: p)
-        if pool.editableAtPointer, !kept.contains(where: { $0.frame.contains(p) && !editableRoles.contains($0.role) }) {
-            set(nil)
-            return
-        }
         if let inside = kept.filter({ $0.frame.contains(p) }).min(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
             set(inside)
             return
