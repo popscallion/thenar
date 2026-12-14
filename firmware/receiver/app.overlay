@@ -64,10 +64,3 @@
 &pdm0 {
 	status = "okay";
 };
-
-/* A second USB serial port for data (src/data_out.c): the microphone benchmark. */
-&zephyr_udc0 {
-	cdc_acm_data: cdc_acm_data {
-		compatible = "zephyr,cdc-acm-uart";
-	};
-};

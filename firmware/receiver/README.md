@@ -1,7 +1,7 @@
 # Receiver
 
 One Seeed XIAO nRF52840 Sense plugged into the computer: a single USB device that is a microphone, a keyboard and
-mouse, and two serial ports (a console and a data port). It is fed over Bluetooth LE by a 3rd-generation Apple Siri
+mouse, and a serial console. It is fed over Bluetooth LE by a 3rd-generation Apple Siri
 Remote. The computer sees an ordinary microphone, keyboard and mouse;
 nothing needs installing for those.
 
@@ -56,9 +56,9 @@ board. A device the remote is also paired with (an Apple TV) can take it back wh
 
 ## The computer side (optional)
 
-The helper in `../receiver-c6/host` (macOS) reads both of the board's serial ports while it runs: the console into
-`~/Library/Logs/syndactyl/sense.log`, its usage lines into `usage.log` (`usage-report.py` sums them up), the remote's
-battery into `battery.log`, and the microphone benchmark's recordings into `bench/`. It also plays a sound before the
+The helper in `../../mac/helper` (macOS) reads the board's console while it runs: into
+`~/Library/Logs/syndactyl/sense.log`, its usage lines into `usage.log` (`usage-report.py` sums them up), and the
+remote's battery into `battery.log`. It also plays a sound before the
 remote's 60 s limit: one tick 50 s into a press, three at 55 s (let go and press again to carry on). The receiver works
 without it.
 
@@ -73,7 +73,5 @@ On the console (on macOS, the first of its `/dev/cu.usbmodem*` ports), in Zephyr
   `fallback [on | off]`: the settings above.
 - `status`, `presses` (each press's microphone delay, buffer peak and dropped audio), `opus` (decode time per frame and
   the decoder's stack), `conns` (Bluetooth connections), `audio` (the USB microphone's buffer and counters).
-- `bench [on | off]`: each remote press also sends the remote's audio and the board's microphone out of the data port,
-  for comparing the two (`tools/mic_bench.py`).
 
 Licence: Apache-2.0 (`../LICENSE`).

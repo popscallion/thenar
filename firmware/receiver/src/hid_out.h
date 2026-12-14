@@ -2,9 +2,8 @@
  * Copyright (c) 2026 The syndactyl authors
  * SPDX-License-Identifier: Apache-2.0
  *
- * The receiver's USB keyboard, consumer keys and mouse, as one HID device with three reports (the same reports the
- * ESP32-C6 stand-in sends over Bluetooth, receiver-c6/src/hog.c): keyboard (report 1, with the fn key on Apple's
- * top-case page), consumer (2), mouse (3: five buttons, X, Y, wheel, horizontal scroll). It also provides keyboard.h,
+ * The receiver's USB keyboard, consumer keys and mouse, as one HID device with three reports: keyboard (report 1, with
+ * the fn key on Apple's top-case page), consumer (2), mouse (3: five buttons, X, Y, wheel, horizontal scroll). It also provides keyboard.h,
  * so the dictation key goes through it: the key held for a clip and the keymap's keys are sent together
  * in one keyboard report.
  *

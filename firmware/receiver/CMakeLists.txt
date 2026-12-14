@@ -6,7 +6,7 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(syndactyl_receiver)
 
 set(COMMON ${CMAKE_CURRENT_SOURCE_DIR}/../common/src)
-target_sources(app PRIVATE src/main.c src/audio_out.c src/hid_out.c src/remote.c src/mic_in.c src/data_out.c
+target_sources(app PRIVATE src/main.c src/audio_out.c src/hid_out.c src/remote.c src/mic_in.c
 	${COMMON}/usb_device.c ${COMMON}/uf2_bootloader.c ${COMMON}/clip_key.c ${COMMON}/siri_remote.c ${COMMON}/keymap.c
 	${COMMON}/touchpad.c)
 target_include_directories(app PRIVATE ${COMMON})

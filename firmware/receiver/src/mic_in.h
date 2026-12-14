@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * The Sense's own microphone (an MSM261 PDM microphone on the board), captured at 16 kHz mono in 20 ms blocks and
- * handed to one consumer at a time: the benchmark (each block out of the data port beside the remote's audio) or the
- * fallback microphone (into the USB microphone while the computer listens with no remote press).
+ * handed to one consumer: the fallback microphone (into the USB microphone while the computer listens with no remote
+ * press).
  */
 
 #ifndef SYNDACTYL_MIC_IN_H_
