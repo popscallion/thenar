@@ -72,6 +72,11 @@ static int turn = 220;        /* edge scroll starts after this much turn round t
 static int rim_ratio = 15;    /* tenths: travel toward or away from the centre over travel round it beyond which a rim
 			       * touch is pointing */
 static int rim_bail = 100;    /* a rim touch coming this far in from "edge" is pointing */
+static int bend = 5;          /* percent: at "turn", an edge scroll only if the movement's own heading has turned at least
+			       * this share of its turn round the centre, either way (a thumb's arc about its joint can
+			       * bend the other way); a straight stroke near the rim, which runs round the centre without
+			       * turning, is pointing (0: not required) */
+#define BEND_SEG 6.0f         /* units: the heading is taken over segments at least this long (shorter ones are noise) */
 static int trace;
 
 /* One touch. */
@@ -85,6 +90,9 @@ static enum mode mode;
 static float rim_tan, rim_rad; /* its travel round the centre and toward or away from it */
 static int rim_angle;         /* its turn, milliradians */
 static int rim_seen;          /* readings judged so far */
+static int rim_bend;          /* how far the movement's heading has turned, milliradians */
+static float bend_ax, bend_ay; /* where the last heading segment began */
+static float bend_hx, bend_hy; /* that heading, 0 until there is one */
 static float fx, fy;           /* the smoothed position (edge scrolling, and the pointer in precision) */
 static float last_fx, last_fy; /* the smoothed position last frame */
 static float raw_x, raw_y;     /* the last raw reading */
@@ -203,8 +211,9 @@ static void pointer(float dx, float dy)
 
 /* A touch that landed on the rim (the outer band, from "edge" out): hold its movement back until its own motion decides,
  * after "rimsettle" readings. Pointing as soon as it comes "rimbail" in from the rim, or its travel toward or away from
- * the centre passes "rimratio" tenths of its travel round it; otherwise an edge scroll once it has turned "turn"
- * milliradians round the centre. One ratio, so no touch is left undecided between two thresholds. What was held back is
+ * the centre passes "rimratio" tenths of its travel round it; otherwise, once it has turned "turn" milliradians round the
+ * centre, an edge scroll if it curved ("bend"), pointing if it went straight (a sideways stroke near the top or bottom
+ * runs round the centre without curving). No touch is left undecided between two thresholds. What was held back is
  * dropped when the touch turns out to be pointing (sent late, it arrived as a jump).
  */
 static void rim_decide(float dx, float dy, float x, float y)
@@ -215,20 +224,39 @@ static void rim_decide(float dx, float dy, float x, float y)
 	float around = (ex * dy - ey * dx) / (r > 1 ? r : 1);  /* round it */
 
 	if (++rim_seen <= rim_settle) {
+		bend_ax = x; /* the heading is measured from where judging starts */
+		bend_ay = y;
 		tracef("rim settle");
 		return; /* the landing's own slide, mostly inward, is not a judgement */
 	}
 	rim_tan += absf(around);
 	rim_rad += absf(along);
 	rim_angle += (int)(around * 1000 / (r > 1 ? r : 1));
+	/* The heading's turn: the angle between successive segments, small enough that cross / (|a| |b|) stands for it. */
+	float sx = x - bend_ax, sy = y - bend_ay, sl = sqrtf(sx * sx + sy * sy);
+
+	if (sl >= BEND_SEG) {
+		float hl = sqrtf(bend_hx * bend_hx + bend_hy * bend_hy);
+
+		if (hl > 0) {
+			rim_bend += (int)(CLAMP((bend_hx * sy - bend_hy * sx) / (hl * sl), -1.0f, 1.0f) * 1000);
+		}
+		bend_hx = sx;
+		bend_hy = sy;
+		bend_ax = x;
+		bend_ay = y;
+	}
 	if (r < edge - rim_bail || (rim_rad * 10 > rim_ratio * rim_tan && rim_tan + rim_rad > 15)) {
 		mode = POINTING;
 		tracef("rim: pointer");
-	} else if (abs(rim_angle) >= turn) {
+	} else if (abs(rim_angle) >= turn && abs(rim_bend) * 100 >= bend * abs(rim_angle)) {
 		mode = CIRCLING;
-		tracef("rim: circle");
+		tracef("rim: circle (bend %d)", rim_bend);
+	} else if (abs(rim_angle) >= turn) {
+		mode = POINTING;
+		tracef("rim: pointer (straight, bend %d)", rim_bend);
 	} else {
-		tracef("rim ? t%d r%d a%d", (int)rim_tan, (int)rim_rad, rim_angle);
+		tracef("rim ? t%d r%d a%d b%d", (int)rim_tan, (int)rim_rad, rim_angle, rim_bend);
 	}
 }
 
@@ -327,7 +355,8 @@ static void handle(const struct frame *f)
 		pointer_live = false;
 		mode = circle && radius(f->x, f->y) > edge ? RIM_UNDECIDED : POINTING;
 		rim_tan = rim_rad = 0;
-		rim_angle = rim_seen = 0;
+		rim_angle = rim_seen = rim_bend = 0;
+		bend_hx = bend_hy = 0;
 		tracef("land c%u x%d y%d%s", f->contact, f->x, f->y, mode == RIM_UNDECIDED ? " rim" : "");
 		fx = last_fx = raw_x = good_x = f->x;
 		fy = last_fy = raw_y = good_y = f->y;
@@ -504,7 +533,7 @@ static const struct {
 	{"smooth", &smooth, 10, 100}, {"deadzone", &deadzone, 0, 100}, {"lift", &lift, 0, 1},
 	{"floor", &floor_contact, 0, 255}, {"soft", &soft_contact, 0, 255}, {"streak", &streak_need, 1, 20},
 	{"keep", &keep_contact, 0, 255}, {"circle", &circle, 0, 1}, {"edge", &edge, 0, 2000},
-	{"rimsettle", &rim_settle, 0, 20}, {"rimratio", &rim_ratio, 5, 100}, {"rimbail", &rim_bail, 0, 400},
+	{"rimsettle", &rim_settle, 0, 20}, {"rimratio", &rim_ratio, 5, 100}, {"rimbail", &rim_bail, 0, 400}, {"bend", &bend, 0, 100},
 	{"turn", &turn, 0, 6283}, {"angle", &angle, 50, 3000}, {"cx", &cx, -2048, 2047}, {"cy", &cy, -2048, 2047},
 	{"invert", &invert, 0, 1}, {"drag", &drag, 0, 500}, {"rejoin", &rejoin, 41, 1000}, {"off", &off, 0, 1},
 	{"trace", &trace, 0, 1},
