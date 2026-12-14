@@ -1045,17 +1045,21 @@ final class Snap {
         }
         func across(_ r: CGRect) -> (CGFloat, CGFloat) { horizontal ? (r.minY, r.maxY) : (r.minX, r.maxX) }
         let curAlong = along(cur.frame)
-        var cands = dedupe(pool.targets, at: anchor)
-        if let inner = pool.targets.filter({ $0.frame.contains(anchor) }).min(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
-            for t in pool.targets where !sameTarget(t, inner) && inner.frame.insetBy(dx: -1, dy: -1).contains(t.frame)
-                && !cands.contains(where: { sameTarget($0, t) }) { cands.append(t) }
+        let anchorAlong = along(CGRect(origin: anchor, size: .zero)).lo
+        // Every control and row is a candidate, the ones nested in a row too (its "…"): only text inside something else
+        // stands aside for the thing it is in.
+        let cands = pool.targets.filter { t in
+            t.kind != .generic || !pool.targets.contains { o in !sameTarget(o, t) && o.frame.insetBy(dx: -1, dy: -1).contains(t.frame) }
         }
         var best: (t: Target, gap: CGFloat, off: CGFloat)?
         for c in cands where !sameTarget(c, cur) && !c.frame.contains(anchor) {
             let ca = along(c.frame)
-            let mid = (ca.lo + ca.hi) / 2, curMid = (curAlong.lo + curAlong.hi) / 2
-            guard mid > curMid + 2, ca.hi > curAlong.hi - 1 else { continue }   // ahead
-            let gap = max(0, ca.lo - curAlong.hi)
+            let mid = (ca.lo + ca.hi) / 2
+            // Ahead: past the current target's far side, or, for one inside it (a row's own buttons), past the pointer.
+            let inside = cur.frame.insetBy(dx: -1, dy: -1).contains(c.frame)
+            let from = inside ? anchorAlong : curAlong.hi
+            guard mid > (inside ? anchorAlong : (curAlong.lo + curAlong.hi) / 2) + 2, ca.hi > from - 1 else { continue }
+            let gap = max(0, ca.lo - from)
             guard gap <= settings.far else { continue }
             let (x0, x1) = across(c.frame)
             let off = x1 < bandLo ? bandLo - x1 : (x0 > bandHi ? x0 - bandHi : 0)   // 0: shares the row

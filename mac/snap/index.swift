@@ -264,6 +264,10 @@ func shownAt(_ t: Target, pid: pid_t) -> Bool? {
             guard let parent = attr(cur, kAXParentAttribute) else { break }
             cur = parent as! AXUIElement
         }
+        // A control shown only while its row is hovered (a session row's "…") answers with the row it sits in: a row,
+        // link or cell of the same app that holds the target is the target's own row, not something over it.
+        if hitPid == pid, let r = attr(hit, kAXRoleAttribute) as? String, ["AXLink", "AXRow", "AXCell", "AXButton"].contains(r),
+           let hf = frameOf(hit), hf.insetBy(dx: -1, dy: -1).contains(t.frame), hf.size != t.frame.size { return true }
         // A hit on something that holds the target (its row, its pane: Chromium answers a container while its own
         // hit test has not caught up) is nothing in front of it.
         if var up = t.element {
