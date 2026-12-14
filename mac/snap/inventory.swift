@@ -5,7 +5,9 @@
 // so what can be clicked can be compared with what the accessibility data exposes. Requested by changing the setting
 // "inventory" (defaults write org.syndactyl.snap inventory <any new value>); written to
 // ~/Library/Logs/syndactyl/inventory/<time>/: elements.jsonl (one element a line) and display-<n>.png (needs the Screen
-// Recording permission; without it the elements are still written).
+// Recording permission; without it the elements are still written). A value starting "all" walks every window of every
+// ordinary app, covered ones too (not only those with a window on screen), asking Electron apps for their whole tree
+// first: a survey of what each app exposes, with nothing arranged on screen.
 
 import AppKit
 import ApplicationServices
@@ -19,10 +21,10 @@ enum Inventory {
         if lastRequest == nil { lastRequest = value ?? ""; return }   // the value present at start is not a request
         guard let v = value, !v.isEmpty, v != lastRequest else { return }
         lastRequest = v
-        run()
+        run(all: v.hasPrefix("all"))
     }
 
-    static func run() {
+    static func run(all: Bool = false) {
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd-HHmmss"
         let dir = FileManager.default.homeDirectoryForCurrentUser
@@ -32,7 +34,7 @@ enum Inventory {
         capture(into: dir)
         writeWindows(to: dir.appendingPathComponent("windows.jsonl"))
         DispatchQueue.global(qos: .utility).async {
-            let n = dump(into: dir.appendingPathComponent("elements.jsonl"))
+            let n = dump(into: dir.appendingPathComponent("elements.jsonl"), all: all)
             say("inventory: \(n) elements written")
         }
     }
@@ -137,7 +139,7 @@ enum Inventory {
         return written
     }
 
-    static func dump(into file: URL) -> Int {
+    static func dump(into file: URL, all: Bool = false) -> Int {
         FileManager.default.createFile(atPath: file.path, contents: nil)
         guard let out = try? FileHandle(forWritingTo: file) else { return 0 }
         defer { try? out.close() }
@@ -158,7 +160,8 @@ enum Inventory {
             let name = appRef.bundleIdentifier ?? appRef.localizedName ?? "pid \(pid)"
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.1)
-            if onScreen.contains(pid) {
+            if all, appRef.activationPolicy == .regular { askForAccessibility(pid, app); Thread.sleep(forTimeInterval: 0.3) }
+            if onScreen.contains(pid) || (all && appRef.activationPolicy == .regular) {
                 for (i, w) in ((attr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []).enumerated() {
                     budget = perPart; total += walk(w, source: "window \(i)", app: name, pid: pid, out: out, budget: &budget)
                 }
