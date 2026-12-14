@@ -334,7 +334,7 @@ struct Pool {
     var at: CGPoint
     var when: TimeInterval
     var editableFrame: CGRect? = nil   // the editable text the app finds under the pointer
-    var editableHow = ""               // for the log: the hit test's answer, and whether the index filled in
+    var editableHow = ""               // for the log: the hit test's answer
     var containers: [CGRect] = []      // scroll areas, marked regions, windows and sheets: where a pane stop's box comes from
     var containerPids: [pid_t] = []    // the app each container belongs to
     var windows: [WinInfo] = []        // on screen, front to back: what lies over what
@@ -428,15 +428,7 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
             cur = parent as! AXUIElement
         }
     }
-    // The app's hit test is the first answer; it can come back empty from a busy app (a 50 ms limit) with the pointer
-    // standing still, which turned text mode off and on every fetch at a field's edge. The field read into the index
-    // (kept for a second) answers then.
-    var how = editableFrame != nil ? "hit" : "hit \(hit.rawValue)"
-    if editableFrame == nil {
-        editableFrame = near.filter { editableRoles.contains($0.role) && $0.frame.contains(p) }
-            .min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }?.frame
-        if editableFrame != nil { how += ", index" }
-    }
+    let how = editableFrame != nil ? "hit" : "hit \(hit.rawValue)"   // for the log: the hit test's answer
     if settings.probe {
         say("probe at \(Int(p.x)),\(Int(p.y)): \(ix.targets.count) indexed, \(others.count) more windows, \(near.count) near\(editableFrame != nil ? ", editable" : "")")
     }

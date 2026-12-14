@@ -591,15 +591,20 @@ final class Snap {
         // Focus: the pointer sits on the outlined target, or on vp where nothing is outlined.
         var cursorTo: CGPoint?
         if focusing() {
-            // A target already rested on keeps its point (restPoint depends on where the pointer was before it).
+            // A target already rested on keeps its point (restPoint depends on where the pointer was before it). A pane
+            // stop rests at its own point, never at an older one that happens to lie in its (often window-sized) box.
             let want: CGPoint
-            if let tg = target, let pl = placed, tg.frame.contains(pl) { want = pl }
+            if let tg = target, tg.at == nil, let pl = placed, tg.frame.contains(pl) { want = pl }
             else { want = target.map { restPoint($0) } ?? p }
             if placed.map({ hypot($0.x - want.x, $0.y - want.y) > 1 }) ?? true {
                 cursorTo = want
                 placed = want
             }
             vp = want   // the thumb's movement goes to the steps; focus does not drift off the outlined target
+        } else {
+            // The pointer moves by itself (editable text, precision): where snap last placed it no longer holds. Kept, it
+            // pulled the pointer back into the prompt box every other frame at the box's bottom edge.
+            placed = nil
         }
         // The beam (an arrow from the pointer along its motion) belongs to precision; here a faint outline on the next
         // target shows where the thumb's travel is heading.
