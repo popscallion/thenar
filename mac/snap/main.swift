@@ -339,6 +339,7 @@ final class Snap {
     var gridAcc = CGVector.zero       // walk 2: travel not yet spent on a step, per axis
     var gridT: TimeInterval = 0       // when gridAcc last drained
     var leakMs = gridLeak             // its drain: textleak in editable text
+    var wasInText = false             // for the log: when the pointer goes into editable text or out of it
     var gridCands: (when: TimeInterval, list: [Target])?   // walk 2's candidates, for the pool fetched at `when`
     // While the thumb is on the touchpad the remote's movement moves a point of its own (vp), not the pointer; the
     // pointer is placed on the outlined target (on vp where nothing is outlined). Over editable text, and with
@@ -582,6 +583,10 @@ final class Snap {
         }
         guard let pool = pool else { return }
         let inText = pool.inText(p)
+        if inText != wasInText, settings.log {
+            say(inText ? "text: in a field \(pool.editableFrame.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "") (\(pool.editableHow))" : "text: out (\(pool.editableHow))")
+        }
+        wasInText = inText
         let ghost = chooseGrid(pool, p, t, inText: inText)
         // Focus: the pointer sits on the outlined target, or on vp where nothing is outlined.
         var cursorTo: CGPoint?

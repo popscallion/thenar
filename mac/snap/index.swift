@@ -334,6 +334,7 @@ struct Pool {
     var at: CGPoint
     var when: TimeInterval
     var editableFrame: CGRect? = nil   // the editable text the app finds under the pointer
+    var editableHow = ""               // for the log: the hit test's answer, and whether the index filled in
     var containers: [CGRect] = []      // scroll areas, marked regions, windows and sheets: where a pane stop's box comes from
     var containerPids: [pid_t] = []    // the app each container belongs to
     var windows: [WinInfo] = []        // on screen, front to back: what lies over what
@@ -417,7 +418,8 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
     let app = AXUIElementCreateApplication(ix.pid)
     AXUIElementSetMessagingTimeout(app, 0.05)
     var e: AXUIElement?
-    if AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &e) == .success, var cur = e {
+    let hit = AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &e)
+    if hit == .success, var cur = e {
         for _ in 0..<8 {
             let role = attr(cur, kAXRoleAttribute) as? String ?? ""
             if editableRoles.contains(role) { editableFrame = frameOf(cur); break }
@@ -425,6 +427,15 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
             guard let parent = attr(cur, kAXParentAttribute) else { break }
             cur = parent as! AXUIElement
         }
+    }
+    // The app's hit test is the first answer; it can come back empty from a busy app (a 50 ms limit) with the pointer
+    // standing still, which turned text mode off and on every fetch at a field's edge. The field read into the index
+    // (kept for a second) answers then.
+    var how = editableFrame != nil ? "hit" : "hit \(hit.rawValue)"
+    if editableFrame == nil {
+        editableFrame = near.filter { editableRoles.contains($0.role) && $0.frame.contains(p) }
+            .min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }?.frame
+        if editableFrame != nil { how += ", index" }
     }
     if settings.probe {
         say("probe at \(Int(p.x)),\(Int(p.y)): \(ix.targets.count) indexed, \(others.count) more windows, \(near.count) near\(editableFrame != nil ? ", editable" : "")")
@@ -436,5 +447,5 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
         owners += Array(repeating: x.pid, count: mine.count)
     }
     return Pool(targets: near, at: p, when: now,
-                editableFrame: editableFrame, containers: containers, containerPids: owners, windows: wins)
+                editableFrame: editableFrame, editableHow: how, containers: containers, containerPids: owners, windows: wins)
 }
