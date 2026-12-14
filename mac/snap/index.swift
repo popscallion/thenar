@@ -384,7 +384,9 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
             if let r = Recognizer.shared.results[x.key] {
                 all = mergeText(x.targets, lines: r.lines, window: x.window, ownTargets: x === ix)
             }
-            if x === ix { Recognizer.shared.request(key: x.key, frame: x.window, windowID: x.windowID) }
+            // Recognised for every window read here, one at a time, the window under the pointer first (it is asked for
+            // first on every fetch, so it wins whenever recognition is free).
+            Recognizer.shared.request(key: x.key, frame: x.window, windowID: x.windowID)
         }
         var mine = all.filter { distance(p, $0.frame) <= radius }
         // Visible only where this window is topmost (by window, not by app: a sheet is a window of the same app over its

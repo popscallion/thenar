@@ -184,74 +184,6 @@ func score(_ t: Target, _ p: CGPoint) -> CGFloat {
     return s
 }
 
-// MARK: - The outline
-
-final class Outline {
-    let panel: NSPanel
-    let view = OutlineView()
-
-    init() {
-        panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
-                        defer: true)
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.ignoresMouseEvents = true
-        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.overlayWindow)))
-        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
-        panel.contentView = view
-        panel.alphaValue = 0
-    }
-
-    var shown = false
-
-    /// Show the outline round r (global, top-left origin).
-    func show(_ r: CGRect, alpha: CGFloat = 1) {
-        guard let primary = NSScreen.screens.first else { return }
-        let pad: CGFloat = 4
-        let cocoa = NSRect(x: r.minX - pad, y: primary.frame.height - r.maxY - pad,
-                           width: r.width + 2 * pad, height: r.height + 2 * pad)
-        if panel.frame != cocoa {
-            panel.setFrame(cocoa, display: true)
-            view.needsDisplay = true
-        }
-        if !shown {
-            shown = true
-            panel.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { $0.duration = 0.08; panel.animator().alphaValue = alpha }
-        } else if panel.alphaValue != alpha {
-            panel.alphaValue = alpha
-        }
-    }
-
-    func hide(fade: TimeInterval = 0.25) {
-        guard shown else { return }
-        shown = false
-        NSAnimationContext.runAnimationGroup({ $0.duration = fade; panel.animator().alphaValue = 0 },
-                                             completionHandler: { [weak self] in
-            if let o = self, !o.shown { o.panel.orderOut(nil) }
-        })
-    }
-}
-
-final class OutlineView: NSView {
-    override func draw(_ dirtyRect: NSRect) {
-        // Two-tone, never the system accent colour (selected menu items and buttons are drawn in it): a dark halo
-        // under a bright stroke reads on light, dark and accent-coloured backgrounds alike.
-        let r = bounds.insetBy(dx: 2.5, dy: 2.5)
-        let path = NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5)
-        let d = UserDefaults.standard
-        let width = d.object(forKey: "width") != nil ? CGFloat(max(1, min(6, d.double(forKey: "width")))) : 2
-        let halo = d.object(forKey: "halo") != nil ? CGFloat(max(0, min(1, d.double(forKey: "halo")))) : 0.55
-        path.lineWidth = width + 2.5
-        NSColor.black.withAlphaComponent(halo).setStroke()
-        path.stroke()
-        path.lineWidth = width
-        outlineColor.setStroke()
-        path.stroke()
-    }
-}
-
 // MARK: - Motion
 
 /// The pointer's smoothed velocity, sampled every frame in precision (for the beam). A reversal resets the smoothing at
@@ -281,11 +213,15 @@ struct Motion {
     }
 }
 
-// MARK: - The guide (the beam in precision, the trail of the next target)
+// MARK: - The overlay: the outline, the faint outline on the next target, and the beam in precision
 
-final class Guide {
+/// One transparent panel over every screen, set up once; what it shows is drawn in its view. (A panel of its own for the
+/// outline, moved and resized to each target, stalled the main thread for up to a second: the window server's
+/// synchronised resize of a pane-sized panel timed out, 0.6 s at a time.)
+final class Overlay {
     let panel: NSPanel
-    let view = GuideView()
+    let view = OverlayView()
+    private(set) var outline: (CGRect, CGFloat)?   // what is outlined now (global top-left) and its opacity
 
     init() {
         panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -298,35 +234,35 @@ final class Guide {
         panel.contentView = view
     }
 
-    /// Global top-left points to this panel's view.
-    func local(_ p: CGPoint) -> CGPoint {
+    /// Global top-left points to the view's.
+    func local(_ r: CGRect) -> CGRect {
         let primaryH = NSScreen.screens.first?.frame.height ?? 0
-        return CGPoint(x: p.x - panel.frame.minX, y: primaryH - p.y - panel.frame.minY)
+        return CGRect(x: r.minX - panel.frame.minX, y: primaryH - r.maxY - panel.frame.minY, width: r.width, height: r.height)
     }
 
-    func update(line: (CGPoint, CGPoint)?, lineAlpha: CGFloat = 1, trail: [(CGRect, CGFloat)]) {
-        if line == nil && trail.isEmpty {
-            if panel.isVisible { panel.orderOut(nil) }
-            view.line = nil; view.trail = []
-            return
-        }
+    /// Show exactly this (global top-left); nothing given, nothing shown. Redrawn only when it changes.
+    func set(outline: (CGRect, CGFloat)? = nil, line: (CGPoint, CGPoint)? = nil, lineAlpha: CGFloat = 1,
+             trail: [(CGRect, CGFloat)] = []) {
         let union = NSScreen.screens.reduce(NSRect.null) { $0.union($1.frame) }
         if panel.frame != union { panel.setFrame(union, display: false) }
         if !panel.isVisible { panel.orderFrontRegardless() }
-        let newLine = line.map { (local($0.0), local($0.1)) }
-        let newTrail = trail.map { (r, a) -> (CGRect, CGFloat) in
-            let o = local(CGPoint(x: r.minX, y: r.maxY))
-            return (CGRect(x: o.x, y: o.y, width: r.width, height: r.height), a)
+        self.outline = outline
+        let newOutline = outline.map { (local($0.0), $0.1) }
+        let newLine = line.map { (local(CGRect(origin: $0.0, size: .zero)).origin, local(CGRect(origin: $0.1, size: .zero)).origin) }
+        let newTrail = trail.map { (local($0.0), $0.1) }
+        func same(_ a: (CGRect, CGFloat)?, _ b: (CGRect, CGFloat)?) -> Bool {
+            guard let a = a, let b = b else { return (a == nil) == (b == nil) }
+            return a.0 == b.0 && abs(a.1 - b.1) < 0.03
         }
-        func moved(_ a: CGPoint?, _ b: CGPoint?) -> Bool {
-            guard let a = a, let b = b else { return (a == nil) != (b == nil) }
-            return abs(a.x - b.x) > 0.5 || abs(a.y - b.y) > 0.5
+        func near(_ a: CGPoint?, _ b: CGPoint?) -> Bool {
+            guard let a = a, let b = b else { return (a == nil) == (b == nil) }
+            return abs(a.x - b.x) <= 0.5 && abs(a.y - b.y) <= 0.5
         }
-        let trailChanged = newTrail.count != view.trail.count ||
-            zip(newTrail, view.trail).contains { $0.0 != $1.0 || abs($0.1 - $1.1) > 0.03 }
-        let changed = moved(view.line?.0, newLine?.0) || moved(view.line?.1, newLine?.1) || trailChanged ||
-            abs(view.lineAlpha - lineAlpha) > 0.03
-        guard changed else { return }
+        let unchanged = same(view.outline, newOutline) && near(view.line?.0, newLine?.0) && near(view.line?.1, newLine?.1)
+            && abs(view.lineAlpha - lineAlpha) < 0.03 && newTrail.count == view.trail.count
+            && zip(newTrail, view.trail).allSatisfy { same($0, $1) }
+        guard !unchanged else { return }
+        view.outline = newOutline
         view.line = newLine
         view.lineAlpha = lineAlpha
         view.trail = newTrail
@@ -334,12 +270,27 @@ final class Guide {
     }
 }
 
-final class GuideView: NSView {
+final class OverlayView: NSView {
+    var outline: (CGRect, CGFloat)?   // the outlined target, and its opacity (fainter for a pane)
     var line: (CGPoint, CGPoint)?     // the beam: from the pointer along the motion
     var lineAlpha: CGFloat = 0
-    var trail = [(CGRect, CGFloat)]()   // the next targets along the walk, fainter the further on
+    var trail = [(CGRect, CGFloat)]()   // the next target along the walk, stronger as its total nears its cost
 
     override func draw(_ dirtyRect: NSRect) {
+        if let (r, a) = outline {
+            // Two-tone, never the system accent colour (selected menu items and buttons are drawn in it): a dark halo
+            // under a bright stroke reads on light, dark and accent-coloured backgrounds alike. 1.5 points outside.
+            let path = NSBezierPath(roundedRect: r.insetBy(dx: -1.5, dy: -1.5), xRadius: 5, yRadius: 5)
+            let d = UserDefaults.standard
+            let width = d.object(forKey: "width") != nil ? CGFloat(max(1, min(6, d.double(forKey: "width")))) : 2
+            let halo = d.object(forKey: "halo") != nil ? CGFloat(max(0, min(1, d.double(forKey: "halo")))) : 0.55
+            path.lineWidth = width + 2.5
+            NSColor.black.withAlphaComponent(halo * a).setStroke()
+            path.stroke()
+            path.lineWidth = width
+            outlineColor.withAlphaComponent(a).setStroke()
+            path.stroke()
+        }
         if let (a, b) = line {
             let dx = b.x - a.x, dy = b.y - a.y, len = max(1, (dx * dx + dy * dy).squareRoot())
             let ux = dx / len, uy = dy / len
@@ -373,8 +324,7 @@ final class GuideView: NSView {
 // MARK: - State
 
 final class Snap {
-    let outline = Outline()
-    let guide = Guide()
+    let overlay = Overlay()
     var touching = false
     var activeUntil = Date.distantPast
     var target: Target?
@@ -398,10 +348,6 @@ final class Snap {
     var precision = false
     var fedTotal: CGFloat = 0     // movement received this touch (|dx| + |dy|), for comparing with the receiver's count
     var placed: CGPoint?
-    // Where the pointer is shown while focus places it, for a press: the system's own cursor position (what a press from
-    // the remote carries) still moves with the remote's movement that snap takes for focus, so it drifts from the shown
-    // pointer. Nil where the pointer moves freely (editable text, precision).
-    var shownAt: CGPoint?
     var lastScroll: TimeInterval = 0
     var scrollQuietUntil: TimeInterval = 0
     var mode = "slow"
@@ -423,8 +369,7 @@ final class Snap {
         gen += 1
         pool = nil
         set(nil)
-        outline.hide(fade: 0.1)
-        guide.update(line: nil, trail: [])
+        overlay.set()
         queue.async { indexDirty = true }
     }
 
@@ -444,8 +389,7 @@ final class Snap {
     func clicked() {
         scrollQuietUntil = max(scrollQuietUntil, now() + 0.25)
         if target != nil { set(nil) }
-        outline.hide(fade: 0.05)
-        guide.update(line: nil, trail: [])
+        overlay.set()
         gen += 1
         pool = nil
         queue.async { indexDirty = true; shownCache.removeAll(); Recognizer.shared.results.removeAll() }
@@ -457,8 +401,7 @@ final class Snap {
         // scroll event the screen is read afresh.
         scrollQuietUntil = t + 0.3
         if target != nil { set(nil) }
-        outline.hide(fade: 0.05)
-        guide.update(line: nil, trail: [])
+        overlay.set()
         guard t - lastScroll > 0.2 else { return }
         lastScroll = t
         gen += 1
@@ -487,12 +430,16 @@ final class Snap {
         touching = false
         gridAcc = .zero
         activeUntil = Date().addingTimeInterval(linger)
-        guide.update(line: nil, trail: [])
+        overlay.set(outline: overlay.outline)   // the outline stays through the linger; the trail goes
     }
 
     /// Whether the remote's movement now moves focus (true) or the pointer (false).
-    func focusing() -> Bool {
-        guard settings.enabled, trustedNow, touching, !precision else { return false }
+    func focusing() -> Bool { touching && wantsHold() && RemoteHID.shared.holding }
+
+    /// Whether the receiver should send the touchpad's movement to snap, not to the cursor: always, but in editable text
+    /// and in precision (the receiver also keeps precision and drags on the cursor by itself).
+    func wantsHold() -> Bool {
+        guard settings.enabled, trustedNow, !precision else { return false }
         if let pl = pool, pl.inText(vp ?? pointer()) { return false }
         return true
     }
@@ -532,12 +479,10 @@ final class Snap {
     func layer(_ down: Bool) {
         if settings.log { say("layer \(down ? "down: precision" : "up")") }
         precision = down
-        shownAt = nil
         gridAcc = .zero
         if down {
             set(nil)
-            outline.hide(fade: 0.05)
-            guide.update(line: nil, trail: [])
+            overlay.set()
         } else {
             vp = pointer()
         }
@@ -559,8 +504,8 @@ final class Snap {
         return CGPoint(x: c.x, y: min(max(prev.y, inner.minY), inner.maxY))
     }
 
-    /// Move the pointer after `cursorlag` ms: the outline's window takes a trip through the window server before it shows
-    /// in its new place, and the pointer moves at once, so without the wait the pointer is seen ahead of the outline.
+    /// Move the pointer after `cursorlag` ms: the outline takes a trip through the window server before it shows in its
+    /// new place, and the pointer moves at once, so without the wait the pointer is seen ahead of the outline.
     func placeCursor(_ p: CGPoint) {
         cursorGen += 1
         let gen = cursorGen
@@ -591,6 +536,7 @@ final class Snap {
             say(String(format: "stall: %.0f ms without a frame", (t - lastFrameAt) * 1000))
         }
         lastFrameAt = t
+        RemoteHID.shared.hold(wantsHold())   // sent only when it changes (and renewed twice a second)
         if precision {   // Play/Pause held: the pointer is free, nothing outlined; the beam shows where it is heading
             let pp = pointer()
             motion.update(pp, t)
@@ -598,10 +544,10 @@ final class Snap {
             if sp > 40 {
                 let d = CGVector(dx: motion.vel.dx / sp, dy: motion.vel.dy / sp)
                 let len = max(24, min(sp * 0.12, 120))
-                guide.update(line: (pp, CGPoint(x: pp.x + d.dx * len, y: pp.y + d.dy * len)),
-                             lineAlpha: 0.35 + 0.55 * min(1, (sp - 40) / 200), trail: [])
+                overlay.set(line: (pp, CGPoint(x: pp.x + d.dx * len, y: pp.y + d.dy * len)),
+                            lineAlpha: 0.35 + 0.55 * min(1, (sp - 40) / 200))
             } else {
-                guide.update(line: nil, trail: [])
+                overlay.set()
             }
             return
         }
@@ -610,8 +556,7 @@ final class Snap {
         let p = touching ? (focusing() && target != nil ? placed ?? free : free) : pointer()
         guard active else {
             if target != nil { set(nil) }
-            outline.hide()
-            guide.update(line: nil, trail: [])
+            overlay.set()
             return
         }
         // After a lift: the target stays as it was until the linger ends; nothing is chosen again.
@@ -650,18 +595,12 @@ final class Snap {
                 placed = want
             }
             vp = want   // the thumb's movement goes to the steps; focus does not drift off the outlined target
-            shownAt = want
-        } else {
-            shownAt = nil
         }
         // The beam (an arrow from the pointer along its motion) belongs to precision; here a faint outline on the next
         // target shows where the thumb's travel is heading.
-        if let tg = target {
-            if tg.kind == .pane && tg.frame.width < 4 { outline.hide(fade: 0.1) } else { outline.show(tg.frame, alpha: tg.kind == .pane ? 0.35 : 1) }
-        } else {
-            outline.hide(fade: 0.1)
-        }
-        guide.update(line: nil, trail: target != nil ? ghost : [])
+        // A pane stop with no box the app reports is a point: the pointer marks it, no outline.
+        let box = target.flatMap { $0.kind == .pane && $0.frame.width < 4 ? nil : ($0.frame, CGFloat($0.kind == .pane ? 0.35 : 1)) }
+        overlay.set(outline: box, trail: target != nil ? ghost : [])
         if let c = cursorTo { placeCursor(c) }   // after the outline has been told where to go
     }
 
@@ -871,25 +810,9 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
         return e
     }
     switch type {
-    case .leftMouseDown, .rightMouseDown, .leftMouseUp, .rightMouseUp, .leftMouseDragged, .rightMouseDragged:
-        // A press lands where the pointer is shown (see shownAt), not where the system's cursor has drifted to.
-        // (Only presses and releases: a drag moves.)
-        if snap.active, type != .leftMouseDragged, type != .rightMouseDragged, let a = snap.shownAt,
-           hypot(a.x - e.location.x, a.y - e.location.y) > 0.5 {
-            if settings.log, type == .leftMouseDown || type == .rightMouseDown {
-                say("press: the system's cursor was at \(Int(e.location.x)),\(Int(e.location.y)); landed at the shown pointer \(Int(a.x)),\(Int(a.y))")
-            }
-            e.location = a
-        }
-        if type == .leftMouseUp || type == .rightMouseUp {
-            if snap.active { DispatchQueue.main.async { snap.clicked() } }
-            return e
-        }
-        if type == .leftMouseDragged || type == .rightMouseDragged {
-            if snap.touching { snap.vp = e.location }
-            return e
-        }
-        // Logged with what was outlined, to see any press that differs from it.
+    case .leftMouseDown, .rightMouseDown:
+        // A press lands where the pointer is (the receiver keeps the remote's movement off the cursor while snap places
+        // it, so the two never part). Logged with what was outlined.
         if snap.active, settings.log {
             let p = e.location, t = snap.target
             DispatchQueue.main.async {
@@ -897,22 +820,12 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
             }
         }
         return e
-    case .mouseMoved:
-        // Focus: the remote's movement moves focus, not the pointer (snap places the pointer itself).
-        if snap.focusing() {
-            // The receiver's own movement (raw input) moves focus when it is read; else these events' deltas do.
-            if !RemoteHID.shared.live {
-                snap.feed(CGFloat(e.getDoubleValueField(.mouseEventDeltaX)), CGFloat(e.getDoubleValueField(.mouseEventDeltaY)))
-            }
-            return nil
-        }
-        if snap.touching {
-            snap.vp = e.location
-            // In editable text the thumb's travel still counts toward a step out of it (walk 2).
-            if !RemoteHID.shared.live {
-                snap.travel(CGFloat(e.getDoubleValueField(.mouseEventDeltaX)), CGFloat(e.getDoubleValueField(.mouseEventDeltaY)))
-            }
-        }
+    case .leftMouseUp, .rightMouseUp:
+        if snap.active { DispatchQueue.main.async { snap.clicked() } }
+        return e
+    case .mouseMoved, .leftMouseDragged, .rightMouseDragged:
+        // The pointer moving by itself (editable text, precision, a drag): focus follows it.
+        if snap.touching, !snap.focusing() { snap.vp = e.location }
         return e
     case .scrollWheel:
         guard snap.active else { return e }

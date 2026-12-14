@@ -30,16 +30,21 @@ each touch the board reports, and from the receiver's own movement, read as a HI
 - A faint outline on the next target along the leading axis, stronger as its total nears the cost.
 - A lift ends the touch at once: the receiver already joins a touch split by a short gap in its reports. A touch on the Mac's own trackpad stops snapping at once; another
   app coming forward clears the outline, and a read of the screen begun before it is dropped.
-- Raw input: focus is moved by the receiver's own movement (before macOS accelerates it, and only the remote's) when
-  Input Monitoring is allowed; otherwise by the pointer events' deltas.
+- The remote's movement: snap reads it from the receiver as a HID device (Input Monitoring). While snap holds it (an
+  output report renewed twice a second; the receiver lets a hold lapse after 1.5 s, so with snap stopped the remote is
+  a plain mouse), the receiver sends it as its focus report, on a vendor page, which moves no cursor: snap places the
+  pointer, and a press lands where it is shown. In editable text and precision, and during a drag, it is ordinary
+  mouse movement. Without Input Monitoring or with older receiver firmware, snap holds nothing and only outlines.
 - No outline while a scroll moves the page; the screen is read again 300 ms after it stops.
 - Steps cross windows: the menu bar, the Dock, and in each of the four directions the first other window on top along
   the way, are read with the window under the pointer. A modal sheet is the outer limit: only what is in it counts.
 - A target is outlined only if the app finds it at its own centre (so not when an overlay or another part of the
   window covers it); a scroll throws away everything read before it.
-- Text recognition reads the window under the pointer as its own image (never the screen over its frame, so a window
-  in front is not read as its text). Its text names unnamed targets; where accessibility finds little, its lines become
-  targets, for walking only in the window under the pointer. The text of every window read is kept, by window.
+- Text recognition reads each window snap reads, the one under the pointer first, as its own image (never the screen
+  over its frame, so a window in front is not read as its text). Its text names unnamed targets; where accessibility
+  finds little, its lines become targets, for walking only in the window under the pointer. Every window's text is
+  kept, by window.
+- The outline, the faint next target and the beam are drawn in one transparent panel over every screen, set up once.
 - The outline: `color` (hex, `FF9F0A` orange by default), `width` (points, 2), `halo` (the dark edge's opacity, 0 to 1,
   0.55). Read every redraw; no restart needed.
 

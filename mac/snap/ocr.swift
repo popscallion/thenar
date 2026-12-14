@@ -1,11 +1,12 @@
 // Copyright (c) 2026 The syndactyl authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Text recognition: the second source of targets. The window under the pointer is captured as its own image (not the
-// screen's pixels over its frame, so a window lying over part of it is never read as its text) and read with Apple's
-// Vision text recognizer, kept loaded (its first run takes seconds). Its text names targets that have no name, and,
-// where accessibility finds little (an iPad-style app, a web list), becomes targets of its own. Runs in the background,
-// never on the pointer's path; one request at a time. The results are kept per window (by index key).
+// Text recognition: the second source of targets. Each window snap reads (the one under the pointer first) is captured
+// as its own image (not the screen's pixels over its frame, so a window lying over part of it is never read as its
+// text) and read with Apple's Vision text recognizer, kept loaded (its first run takes seconds). Its text names targets
+// that have no name, and, where accessibility finds little (an iPad-style app, a web list), becomes targets of its own.
+// Runs in the background, never on the pointer's path; one request at a time. The results are kept per window (by index
+// key).
 
 import AppKit
 import ScreenCaptureKit
