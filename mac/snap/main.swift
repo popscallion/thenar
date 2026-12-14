@@ -132,6 +132,7 @@ struct Target {
     var label: String
     var kind: Kind
     var element: AXUIElement? = nil   // the node it was read from (none for recognised text)
+    var at: CGPoint? = nil            // a pane: where in it focus rests
 }
 
 func sameTarget(_ a: Target?, _ b: Target?) -> Bool {
@@ -232,7 +233,7 @@ final class Outline {
     var shown = false
 
     /// Show the outline round r (global, top-left origin).
-    func show(_ r: CGRect) {
+    func show(_ r: CGRect, alpha: CGFloat = 1) {
         guard let primary = NSScreen.screens.first else { return }
         let pad: CGFloat = 4
         let cocoa = NSRect(x: r.minX - pad, y: primary.frame.height - r.maxY - pad,
@@ -244,7 +245,9 @@ final class Outline {
         if !shown {
             shown = true
             panel.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { $0.duration = 0.08; panel.animator().alphaValue = 1 }
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.08; panel.animator().alphaValue = alpha }
+        } else if panel.alphaValue != alpha {
+            panel.alphaValue = alpha
         }
     }
 
@@ -582,6 +585,7 @@ final class Snap {
     /// the place it had, as far as that lies inside the target (so stepping down a column of rows of different widths, or
     /// along a row of buttons of different heights, it does not jump from side to side).
     func restPoint(_ tg: Target) -> CGPoint {
+        if let a = tg.at { return a }   // a pane: where the stretch's middle is
         let f = tg.frame
         let c = CGPoint(x: f.midX, y: f.midY)
         guard let d = lastDir else { return c }
@@ -713,7 +717,7 @@ final class Snap {
         // The beam (an arrow from the pointer along its motion) belongs to precision; here a faint outline on the next
         // target shows where the thumb's travel is heading.
         if let tg = target, touching {
-            if tg.kind == .pane { outline.hide(fade: 0.1) } else { outline.show(tg.frame) }
+            if tg.kind == .pane && tg.frame.width < 4 { outline.hide(fade: 0.1) } else { outline.show(tg.frame, alpha: tg.kind == .pane ? 0.35 : 1) }
         } else if target == nil || !touching {
             if target == nil { outline.hide(fade: 0.1) }
         }
@@ -791,6 +795,22 @@ final class Snap {
         return [(next.frame, 0.2 + 0.5 * min(1, abs(a) / cost))]
     }
 
+    /// The pane the app reports round a point: the smallest of its scroll areas and marked regions there that is smaller
+    /// than the window, less any smaller one inside it along a side (a side panel inside a web app's main region). Nil
+    /// when the app reports none: the stop is then a point, with no outline.
+    func reportedPane(_ pool: Pool, at pt: CGPoint, in window: CGRect) -> CGRect? {
+        let inWin = pool.containers.filter { window.contains($0) && $0.width * $0.height < window.width * window.height * 0.97 }
+        guard var r = inWin.filter({ $0.contains(pt) }).min(by: { $0.width * $0.height < $1.width * $1.height }) else { return nil }
+        for c in inWin where !c.contains(pt) && r.insetBy(dx: -1, dy: -1).contains(c) {
+            if c.height >= r.height * 0.8 {
+                if c.minX > pt.x { r.size.width = c.minX - r.minX } else if c.maxX < pt.x { r = CGRect(x: c.maxX, y: r.minY, width: r.maxX - c.maxX, height: r.height) }
+            } else if c.width >= r.width * 0.8 {
+                if c.minY > pt.y { r.size.height = c.minY - r.minY } else if c.maxY < pt.y { r = CGRect(x: r.minX, y: c.maxY, width: r.width, height: r.maxY - c.maxY) }
+            }
+        }
+        return r.width > 60 && r.height > 60 ? r : nil
+    }
+
     /// The next target from `cur` one way along an axis, and the travel that reaches it. `at`: where the pointer is in
     /// it, when not its resting point (in editable text).
     func gridNext(_ pool: Pool, from cur: Target, dir d: CGVector, at: CGPoint? = nil) -> (Target, CGFloat)? {
@@ -844,9 +864,9 @@ final class Snap {
                 let m = (curAlong.hi + e) / 2
                 let pt = horizontal ? CGPoint(x: d.dx > 0 ? m : -m, y: anchor.y) : CGPoint(x: anchor.x, y: d.dy > 0 ? m : -m)
                 let blocked = pool.targets.contains { ($0.kind == .control || $0.kind == .row) && $0.frame.contains(pt) }
-                if !blocked, pool.windows.contains(where: { $0.frame.contains(pt) }) {
-                    return (Target(frame: CGRect(x: pt.x - 1, y: pt.y - 1, width: 2, height: 2), role: "pane", label: "",
-                                   kind: .pane), settings.step)
+                if !blocked, let win = pool.windows.first(where: { $0.frame.contains(pt) }) {
+                    return (Target(frame: reportedPane(pool, at: pt, in: win.frame) ?? CGRect(x: pt.x - 1, y: pt.y - 1, width: 2, height: 2),
+                                   role: "pane", label: "", kind: .pane, at: pt), settings.step)
                 }
             }
         }
