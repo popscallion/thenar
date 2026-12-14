@@ -27,6 +27,13 @@ func windowsFrontToBack() -> [WinInfo] {
     }
 }
 
+/// The window on top at p (wins front to back), and whether it is w.
+func topWindow(at p: CGPoint, in wins: [WinInfo]) -> WinInfo? { wins.first { $0.frame.contains(p) } }
+func onTop(_ pid: pid_t, _ frame: CGRect, at p: CGPoint, in wins: [WinInfo]) -> Bool {
+    guard let top = topWindow(at: p, in: wins) else { return false }
+    return top.pid == pid && top.frame == frame
+}
+
 final class Index {
     let key: String
     let pid: pid_t
@@ -35,12 +42,13 @@ final class Index {
     let ms: Double
     let nodes: Int
     let window: CGRect
+    let frame: CGRect      // the window's own frame, unclipped: which window this is in the stacking order
     let areas: [CGRect]
     let sheets: [CGRect]
-    init(key: String, pid: pid_t, targets: [Target], ms: Double, nodes: Int, window: CGRect, areas: [CGRect] = [],
-         sheets: [CGRect] = []) {
+    init(key: String, pid: pid_t, targets: [Target], ms: Double, nodes: Int, window: CGRect, frame: CGRect,
+         areas: [CGRect] = [], sheets: [CGRect] = []) {
         self.key = key; self.pid = pid; self.targets = targets; self.built = Date(); self.ms = ms; self.nodes = nodes
-        self.window = window; self.areas = areas; self.sheets = sheets
+        self.window = window; self.frame = frame; self.areas = areas; self.sheets = sheets
     }
 }
 
@@ -146,7 +154,7 @@ func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Target], node
 /// The index for what is under p, built or reused.
 func indexAt(_ p: CGPoint, maxAge: TimeInterval = indexMaxAge, wins given: [WinInfo]? = nil) -> Index? {
     let wins = given ?? windowsFrontToBack()
-    guard let w = wins.first(where: { $0.frame.contains(p) }) else { return nil }
+    guard let w = topWindow(at: p, in: wins) else { return nil }
     let screens = NSScreen.screens.map { s -> CGRect in
         let h = NSScreen.screens.first?.frame.height ?? s.frame.height
         return CGRect(x: s.frame.minX, y: h - s.frame.maxY, width: s.frame.width, height: s.frame.height)
@@ -204,21 +212,12 @@ func indexAt(_ p: CGPoint, maxAge: TimeInterval = indexMaxAge, wins given: [WinI
         collect(root, clip: w.frame.intersection(onScreen), into: &found, nodes: &nodes, deadline: deadline,
                 areas: &areas, sheets: &sheets)
     }
-    // Visible only where this window (or, for the system, nothing ordinary) is topmost.
-    if !system {
-        found = found.filter { t in
-            let c = CGPoint(x: t.frame.midX, y: t.frame.midY)
-            // Topmost by window, not by app: a sheet is a window of the same app over its page.
-            guard let top = wins.first(where: { $0.frame.contains(c) }) else { return false }
-            return top.pid == w.pid && top.frame == w.frame
-        }
-    }
     let ms = Date().timeIntervalSince(t0) * 1000
     // A modal sheet: only what is inside it counts.
     if !sheets.isEmpty, settings.log { say("modal in \(w.owner): \(sheets.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" })") }
     if !sheets.isEmpty { found = found.filter { t in sheets.contains { $0.contains(CGPoint(x: t.frame.midX, y: t.frame.midY)) } } }
     let ix = Index(key: key, pid: w.pid, targets: found, ms: ms, nodes: nodes, window: w.frame.intersection(onScreen),
-                   areas: areas, sheets: sheets)
+                   frame: w.frame, areas: areas, sheets: sheets)
     indexes[key] = ix
     if indexes.count > 40 { indexes = indexes.filter { Date().timeIntervalSince($0.value.built) < 30 } }
     if settings.log || settings.probe {
@@ -246,11 +245,15 @@ let ownPid = ProcessInfo.processInfo.processIdentifier
 
 func shownAt(_ t: Target, pid: pid_t) -> Bool? {
     var seen = [String]()
-    func matches(_ root: AXUIElement) -> Bool? {
+    func hitAt(_ root: AXUIElement) -> AXUIElement? {
         AXUIElementSetMessagingTimeout(root, 0.05)
         var e: AXUIElement?
         let r = AXUIElementCopyElementAtPosition(root, Float(t.frame.midX), Float(t.frame.midY), &e)
-        guard r == .success, var cur = e else { seen.append("error \(r.rawValue)"); return nil }
+        if r != .success || e == nil { seen.append("error \(r.rawValue)") }
+        return r == .success ? e : nil
+    }
+    func matches(_ hitOrNil: AXUIElement?) -> Bool? {
+        guard var cur = hitOrNil else { return nil }
         var hitPid: pid_t = 0
         AXUIElementGetPid(cur, &hitPid)
         seen.append("pid \(hitPid) \((attr(cur, kAXRoleAttribute) as? String) ?? "?")")
@@ -279,19 +282,18 @@ func shownAt(_ t: Target, pid: pid_t) -> Bool? {
         }
         return false
     }
-    let viaSystem = matches(systemWide)
+    let sysHit = hitAt(systemWide)
+    let viaSystem = matches(sysHit)
     if viaSystem == true { return true }
     // Another app's window answered at the target's centre: the target lies under it. (The app's own hit test, asked
     // next, would find the target regardless of what lies over its window.)
-    var sysHit: AXUIElement?, sysPid: pid_t = 0
-    if AXUIElementCopyElementAtPosition(systemWide, Float(t.frame.midX), Float(t.frame.midY), &sysHit) == .success, let h = sysHit {
-        AXUIElementGetPid(h, &sysPid)
-    }
+    var sysPid: pid_t = 0
+    if let h = sysHit { AXUIElementGetPid(h, &sysPid) }
     if sysPid != 0, sysPid != ownPid, sysPid != pid {
         lastHitSeen = "system: " + (seen.first ?? "-") + "; another app on top"
         return false
     }
-    let viaApp = matches(AXUIElementCreateApplication(pid))
+    let viaApp = matches(hitAt(AXUIElementCreateApplication(pid)))
     if viaApp == true { return true }
     lastHitSeen = "system: " + (seen.first ?? "-") + "; app: " + (seen.count > 1 ? seen[1] : "-")
     return viaSystem == nil && viaApp == nil ? nil : false
@@ -353,7 +355,7 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
     var extra = 0
     for w in wins where w.layer == 0 && extra < 2 && !w.frame.contains(p) && distance(p, w.frame) <= radius {
         let c = CGPoint(x: w.frame.midX, y: w.frame.midY)
-        guard let top = wins.first(where: { $0.frame.contains(c) }), top.pid == w.pid, top.frame == w.frame else { continue }
+        guard onTop(w.pid, w.frame, at: c, in: wins) else { continue }
         let before = others.count
         add(c)
         if others.count > before { extra += 1 }
@@ -367,6 +369,9 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
             if x === ix { Recognizer.shared.request(key: x.key, frame: x.window) }
         }
         var mine = all.filter { distance(p, $0.frame) <= radius }
+        // Visible only where this window is topmost (by window, not by app: a sheet is a window of the same app over its
+        // page), checked against this fetch's window list, not the one the index was built with (up to 3 s old).
+        if !system { mine = mine.filter { onTop(x.pid, x.frame, at: CGPoint(x: $0.frame.midX, y: $0.frame.midY), in: wins) } }
         // Covered inside its own window (an overlay, a collapsed or scrolled-away part the tree still lists): ask the
         // app what is at each target's centre, nearest first, a few per fetch, and drop those answering with another.
         if !system {

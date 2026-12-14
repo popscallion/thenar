@@ -473,6 +473,7 @@ final class Snap {
     var walkEnded: TimeInterval = 0   // when the latest walk ended
     var gridAcc = CGVector.zero       // walk 2: travel not yet spent on a step, per axis
     var gridT: TimeInterval = 0
+    var gridCands: (when: TimeInterval, list: [Target])?   // walk 2's candidates, for the pool fetched at `when`
     // Focus (focus 1): while the thumb is on the touchpad the remote's movement moves a point of its own (vp), not the
     // pointer; the pointer is placed on the outlined target (on vp where nothing is outlined). Over editable text, and
     // with Play/Pause held (precision), the pointer moves freely and vp follows it.
@@ -897,8 +898,14 @@ final class Snap {
         let anchorAlong = along(CGRect(origin: anchor, size: .zero)).lo
         // Every control and row is a candidate, the ones nested in a row too (its "…"): only text inside something else
         // stands aside for the thing it is in.
-        let cands = pool.targets.filter { t in
-            t.kind != .generic || !pool.targets.contains { o in !sameTarget(o, t) && o.frame.insetBy(dx: -1, dy: -1).contains(t.frame) }
+        // The filter compares every target with every other, so it runs once per pool, not once per call (a frame
+        // makes up to nine calls).
+        let cands: [Target]
+        if let c = gridCands, c.when == pool.when { cands = c.list } else {
+            cands = pool.targets.filter { t in
+                t.kind != .generic || !pool.targets.contains { o in !sameTarget(o, t) && o.frame.insetBy(dx: -1, dy: -1).contains(t.frame) }
+            }
+            gridCands = (pool.when, cands)
         }
         var best: (t: Target, gap: CGFloat, off: CGFloat)?
         for c in cands where !sameTarget(c, cur) && !c.frame.contains(anchor) {
@@ -1047,7 +1054,7 @@ final class Snap {
     /// or covered.
     func paneRect(_ pool: Pool, around mid: CGPoint, horizontal: Bool) -> CGRect? {
         let blocking = pool.targets.filter { $0.kind == .control || $0.kind == .row }
-        guard let top = pool.windows.first(where: { $0.frame.contains(mid) }) else { return nil }
+        guard let top = topWindow(at: mid, in: pool.windows) else { return nil }
         let boxes = zip(pool.containers, pool.containerPids).filter { $0.1 == top.pid && $0.0.contains(mid) }.map { $0.0 }
         guard let box0 = boxes.min(by: { $0.width * $0.height < $1.width * $1.height }) else { return nil }
         let box = box0.intersection(top.frame)
