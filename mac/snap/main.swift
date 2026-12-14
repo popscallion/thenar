@@ -45,7 +45,8 @@ struct Settings {
     var gain: CGFloat = 6
     var far: CGFloat = 800
     var rest: CGFloat = 80       // points: with nothing interactive this near, focus rests where it is (no outline)
-    var leave: CGFloat = 1       // steps of extra travel to leave a container (a pane, the window)
+    var leave: CGFloat = 1       // steps of extra travel to leave a container (a pane) within a window
+    var leaveApp: CGFloat = 1    // steps of extra travel to step into another window (another app, the menu bar)
     var gapStop: CGFloat = 150   // points: an empty stretch this long ahead inside a window is a stop (0: off)
     var cursorLag: Int = 20      // ms the pointer waits after the outline moves, so the two arrive on screen together
     var always = true
@@ -72,6 +73,7 @@ struct Settings {
         if d.object(forKey: "always") != nil { s.always = d.bool(forKey: "always") }
         if d.object(forKey: "rest") != nil { s.rest = CGFloat(max(10, min(1000, d.double(forKey: "rest")))) }
         if d.object(forKey: "leave") != nil { s.leave = CGFloat(max(0, min(10, d.double(forKey: "leave")))) }
+        if d.object(forKey: "leaveapp") != nil { s.leaveApp = CGFloat(max(0, min(10, d.double(forKey: "leaveapp")))) }
         if d.object(forKey: "gapstop") != nil { s.gapStop = CGFloat(max(0, min(2000, d.double(forKey: "gapstop")))) }
         if d.object(forKey: "cursorlag") != nil { s.cursorLag = max(0, min(200, d.integer(forKey: "cursorlag"))) }
         if d.object(forKey: "far") != nil { s.far = CGFloat(max(100, min(3000, d.double(forKey: "far")))) }
@@ -874,9 +876,17 @@ final class Snap {
             }
         }
         guard let b = best else { return nil }
-        // Leaving the smallest container the current target is in costs `leave` steps more.
-        let box = pool.containers.filter { $0.contains(anchor) }.min(by: { $0.width * $0.height < $1.width * $1.height })
-        let climb: CGFloat = box.map { $0.contains(CGPoint(x: b.t.frame.midX, y: b.t.frame.midY)) ? 0 : settings.leave * settings.step } ?? 0
+        // Stepping into another window (another app, the menu bar) costs `leaveapp` steps more; leaving the smallest
+        // pane the current target is in, within its window, `leave` steps more.
+        let to = CGPoint(x: b.t.frame.midX, y: b.t.frame.midY)
+        let winFrom = pool.windows.first { $0.frame.contains(anchor) }, winTo = pool.windows.first { $0.frame.contains(to) }
+        let climb: CGFloat
+        if winFrom?.pid != winTo?.pid || winFrom?.frame != winTo?.frame {
+            climb = settings.leaveApp * settings.step
+        } else {
+            let box = pool.containers.filter { $0.contains(anchor) }.min(by: { $0.width * $0.height < $1.width * $1.height })
+            climb = box.map { $0.contains(to) ? 0 : settings.leave * settings.step } ?? 0
+        }
         return (b.t, settings.step + b.gap / settings.gain + climb)
     }
 
