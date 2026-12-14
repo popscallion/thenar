@@ -40,7 +40,6 @@ struct Settings {
     var enabled = true
     var log = false
     var probe = false
-    var ahead: CGFloat = 120
     var settle: TimeInterval = 0
     var line = true
     var ghost = true
@@ -73,7 +72,6 @@ struct Settings {
         if d.object(forKey: "enabled") != nil { s.enabled = d.bool(forKey: "enabled") }
         if d.object(forKey: "log") != nil { s.log = d.bool(forKey: "log") }
         if d.object(forKey: "probe") != nil { s.probe = d.bool(forKey: "probe") }
-        if d.object(forKey: "ahead") != nil { s.ahead = CGFloat(max(0, min(400, d.double(forKey: "ahead")))) }
         if d.object(forKey: "settle") != nil { s.settle = max(0, min(10, d.double(forKey: "settle"))) }
         if d.object(forKey: "line") != nil { s.line = d.bool(forKey: "line") }
         if d.object(forKey: "ghost") != nil { s.ghost = d.bool(forKey: "ghost") }
@@ -189,20 +187,12 @@ func labelOf(_ e: AXUIElement) -> String {
 }
 
 /// e as a candidate target, or nil.
-var whyNot = ""   // the last candidate() verdict, for the probe
-
 func candidate(_ e: AXUIElement, role: String) -> Target? {
-    let t = candidateCore(e, role: role)
-    return t
-}
-
-func candidateCore(_ e: AXUIElement, role: String) -> Target? {
     let kind: Kind
     if editableRoles.contains(role) {
         // Editable text is a target too (a walk can reach it, a click focuses it); with the pointer inside it, nothing is
         // outlined and a click lands exactly (chooseSlow, clickTarget).
-        guard let f = frameOf(e), f.width <= 1600, f.height <= 700 else { whyNot = "too big"; return nil }
-        whyNot = "ok"
+        guard let f = frameOf(e), f.width <= 1600, f.height <= 700 else { return nil }
         return Target(frame: f, role: role, label: labelOf(e), kind: .control, element: e)
     } else if controlRoles.contains(role) {
         kind = .control
@@ -211,45 +201,18 @@ func candidateCore(_ e: AXUIElement, role: String) -> Target? {
     } else if genericRoles.contains(role), pressable(e) {
         kind = .generic
     } else {
-        whyNot = genericRoles.contains(role) ? "not pressable" : "role not a target"
         return nil
     }
-    if let enabled = attr(e, kAXEnabledAttribute) as? Bool, !enabled { whyNot = "not enabled"; return nil }
-    guard let f = frameOf(e) else { whyNot = "no frame"; return nil }
-    if f.width < 4 || f.height < 4 { whyNot = "too small"; return nil }   // a sliver (a spacer in the menu bar)
+    if let enabled = attr(e, kAXEnabledAttribute) as? Bool, !enabled { return nil }
+    guard let f = frameOf(e) else { return nil }
+    if f.width < 4 || f.height < 4 { return nil }   // a sliver (a spacer in the menu bar)
     switch kind {
-    case .control: if f.width > 900 || f.height > 300 { whyNot = "too big"; return nil }
-    case .row: if f.width > 1400 || f.height > 160 { whyNot = "too big"; return nil }
-    case .generic: if f.width > 600 || f.height > 120 { whyNot = "too big"; return nil }
+    case .control: if f.width > 900 || f.height > 300 { return nil }
+    case .row: if f.width > 1400 || f.height > 160 { return nil }
+    case .generic: if f.width > 600 || f.height > 120 { return nil }
     case .pane: break
     }
-    whyNot = "ok"
     return Target(frame: f, role: role, label: labelOf(e), kind: kind, element: e)
-}
-
-/// What should be hit-tested at a point: the system-wide element over the menu bar and the Dock (their items are not
-/// reachable through the window owner), otherwise the app owning the topmost ordinary window there.
-func hitRoot(at p: CGPoint) -> AXUIElement? {
-    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[String: Any]] else { return nil }
-    let me = ProcessInfo.processInfo.processIdentifier
-    for w in list {
-        guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != me,
-              let layer = w[kCGWindowLayer as String] as? Int, layer < 1000,
-              let alpha = w[kCGWindowAlpha as String] as? Double, alpha > 0.05,
-              let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
-        let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
-        guard r.contains(p) else { continue }
-        if layer >= 20 {   // the Dock (20), the menu bar (24) and its status items (25)
-            let sys = AXUIElementCreateSystemWide()
-            AXUIElementSetMessagingTimeout(sys, 0.08)
-            return sys
-        }
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.08)
-        return app
-    }
-    return nil
 }
 
 func distance(_ p: CGPoint, _ r: CGRect) -> CGFloat {
@@ -263,90 +226,6 @@ func score(_ t: Target, _ p: CGPoint) -> CGFloat {
     var s = distance(p, t.frame) + 0.02 * (t.frame.width * t.frame.height).squareRoot()
     if t.kind == .control { s -= 4 }
     return s
-}
-
-enum ScanResult { case targets([(Target, CGFloat)]), exact, none }
-
-/// Every target within reach of p, best first (rules above), or an exact click.
-var probeLines = [String]()
-var probeLast = CGPoint(x: -1, y: -1)
-
-func scan(at p: CGPoint, reach: CGFloat) -> ScanResult {
-    var found = [Target]()
-    probeLines.removeAll()
-    var leafAtPointer: String?
-
-    func gather(_ q: CGPoint, isPointer: Bool) {
-        guard let root = hitRoot(at: q) else { return }
-        var e: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(root, Float(q.x), Float(q.y), &e) == .success, var cur = e else { return }
-        if isPointer { leafAtPointer = attr(cur, kAXRoleAttribute) as? String }
-        for level in 0...4 {
-            let roleNow = attr(cur, kAXRoleAttribute) as? String ?? "?"
-            if isPointer && settings.probe {
-                let f = frameOf(cur).map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "no frame"
-                let sub = attr(cur, kAXSubroleAttribute) as? String ?? "-"
-                var names: CFArray?
-                AXUIElementCopyActionNames(cur, &names)
-                let acts = (names as? [String] ?? []).map { $0.replacingOccurrences(of: "AX", with: "") }.joined(separator: ",")
-                let en = (attr(cur, kAXEnabledAttribute) as? Bool).map { $0 ? "en" : "DISABLED" } ?? "en?"
-                var verdict = "stop"
-                if !stopRoles.contains(roleNow) { _ = candidate(cur, role: roleNow); verdict = whyNot }
-                probeLines.append("  \(level) \(roleNow)/\(sub) \(f) [\(acts)] \(en) \"\(labelOf(cur))\": \(verdict)")
-            }
-            guard roleNow != "?", !stopRoles.contains(roleNow) else { return }
-            let role = roleNow
-            if let t = candidate(cur, role: role), !found.contains(where: { sameTarget($0, t) }) { found.append(t) }
-            guard let parent = attr(cur, kAXParentAttribute) else { return }
-            cur = parent as! AXUIElement
-        }
-    }
-
-    gather(p, isPointer: true)
-    if reach > 0 {
-        let rings: [CGFloat] = [reach * 0.35, reach * 0.7, reach]
-        for (i, radius) in rings.enumerated() {
-            let n = 8 + 4 * i
-            for k in 0..<n {
-                let a = Double(k) / Double(n) * 2 * Double.pi + (i % 2 == 0 ? 0 : Double.pi / Double(n))
-                gather(CGPoint(x: p.x + radius * CGFloat(cos(a)), y: p.y + radius * CGFloat(sin(a))), isPointer: false)
-            }
-        }
-    }
-
-    // Nested duplicates: the row wins unless the pointer is on or next to a control inside it; title text
-    // is never a target on its own). Remove: a generic inside any other target; a control inside a control; a control
-    // inside a row, unless within innerControlReach of the pointer, in which case the row goes instead.
-    func inside(_ a: Target, _ b: Target) -> Bool { !sameTarget(a, b) && b.frame.insetBy(dx: -1, dy: -1).contains(a.frame) }
-    var drop = [Int]()
-    for (i, t) in found.enumerated() {
-        for (j, o) in found.enumerated() where i != j && inside(t, o) {
-            switch (t.kind, o.kind) {
-            case (.generic, _), (.row, .row): drop.append(i)
-            case (.control, .control): drop.append(i)
-            case (.control, _): if distance(p, t.frame) > innerControlReach { drop.append(i) } else { drop.append(j) }
-            default: break
-            }
-        }
-    }
-    var kept = [(Target, CGFloat)]()
-    for (i, t) in found.enumerated() where !drop.contains(i) {
-        if distance(p, t.frame) <= reach { kept.append((t, score(t, p))) }
-    }
-    kept.sort { $0.1 < $1.1 }
-    if settings.probe, abs(p.x - probeLast.x) + abs(p.y - probeLast.y) > 3 {
-        probeLast = p
-        say("probe at \(Int(p.x)),\(Int(p.y)): chain under the pointer")
-        for l in probeLines { say(l) }
-        say("  found \(found.count): " + found.map { "\($0.role)@\(Int($0.frame.minX)),\(Int($0.frame.minY))" }.joined(separator: " "))
-        say("  kept \(kept.count): " + kept.prefix(5).map { "\($0.0.role) \"\($0.0.label)\" s=\(Int($0.1))" }.joined(separator: " | "))
-    }
-
-    // Over text, documents and images not inside a target: an exact click.
-    if let leaf = leafAtPointer, exactRoles.contains(leaf), !kept.contains(where: { $0.0.frame.contains(p) }) {
-        return .exact
-    }
-    return kept.isEmpty ? .none : .targets(kept)
 }
 
 // MARK: - The outline
@@ -418,10 +297,6 @@ final class OutlineView: NSView {
 }
 
 // MARK: - Motion
-
-func nearestPoint(_ r: CGRect, _ q: CGPoint) -> CGPoint {
-    CGPoint(x: min(max(q.x, r.minX), r.maxX), y: min(max(q.y, r.minY), r.maxY))
-}
 
 /// The pointer's smoothed velocity, sampled every frame. A reversal resets the smoothing at once; the direction counts
 /// only when the pointer moves fast and steadily (below that speed, or when the direction wavers, it is jitter).
@@ -598,8 +473,6 @@ final class Snap {
     var walkEnded: TimeInterval = 0   // when the latest walk ended
     var gridAcc = CGVector.zero       // walk 2: travel not yet spent on a step, per axis
     var gridT: TimeInterval = 0
-    var placedAt: TimeInterval = 0
-    var awayLogged: TimeInterval = 0
     // Focus (focus 1): while the thumb is on the touchpad the remote's movement moves a point of its own (vp), not the
     // pointer; the pointer is placed on the outlined target (on vp where nothing is outlined). Over editable text, and
     // with Play/Pause held (precision), the pointer moves freely and vp follows it.
@@ -807,7 +680,6 @@ final class Snap {
         let c = restPoint(tg)
         placeCursor(c)
         placed = c
-        placedAt = now()
         if vp != nil { vp = c }
         run = nil
         aimed = tg
@@ -885,8 +757,8 @@ final class Snap {
             return
         }
         if t < scrollQuietUntil { return }   // scrolling: no outline, no fetch
-        let walking = settings.walk && settings.ahead > 0
-        let radius = max(settings.reach, (walking ? settings.far : settings.ahead) + 60) + 10
+        let walking = settings.walk
+        let radius = max(settings.reach, walking ? settings.far + 60 : 0) + 10
         if !fetching, pool.map({ t - $0.when > 0.05 || hypot($0.at.x - p.x, $0.at.y - p.y) > 20 }) ?? true {
             fetching = true
             queue.async {
@@ -912,9 +784,6 @@ final class Snap {
                 let w = chooseWalk(pool, p, t)
                 if w.walking { ghost = w.ghost } else { chooseSlow(pool, p, t) }
             }
-        } else if settings.ahead > 0, let d = motion.direction, let g = chooseFast(pool.targets, p, d) {
-            ghost = g.ghost.map { [$0] } ?? []
-            lastFast = t
         } else {
             chooseSlow(pool, p, t)
         }
@@ -929,17 +798,6 @@ final class Snap {
         }
         // Focus: the pointer sits on the outlined target, or on vp where nothing is outlined.
         var cursorTo: CGPoint?
-        // The pointer should be where snap last put it; log when it is found elsewhere while focus is held (a flash
-        // of the pointer away from focus, and back, has been seen: this says when, how far, and with what pending).
-        if focusing(), let pl = placed, t - placedAt > Double(settings.cursorLag) / 1000 + 0.03 {
-            let now = pointer()
-            let off = hypot(now.x - pl.x, now.y - pl.y)
-            if off > 15, settings.log, t - awayLogged > 0.1 {
-                awayLogged = t
-                say(String(format: "pointer away from focus: %.0f,%.0f (%.0f pt off; run %@)", now.x - pl.x, now.y - pl.y,
-                           off, run == nil ? "none" : "on"))
-            }
-        }
         if focusing() {
             // A target already rested on keeps its point (restPoint depends on where the pointer was before it).
             let want: CGPoint
@@ -948,7 +806,6 @@ final class Snap {
             if placed.map({ hypot($0.x - want.x, $0.y - want.y) > 1 }) ?? true {
                 cursorTo = want
                 placed = want
-                placedAt = t
             }
         }
         // At rest after a walk: the pointer jumps onto the target, so what is under it is what is outlined.
@@ -957,23 +814,15 @@ final class Snap {
         if settings.jump, run != nil, touching, let tg = target, !tg.frame.contains(p), t - lastMoved > 0.15 {
             jump(to: tg, "rest")
         }
-        // The beam (an arrow from the pointer along its motion) belongs to precision now; in focus mode the trail of
-        // fading outlines along the walk shows the direction. With focus off, the beam is drawn as before.
-        var beam: ((CGPoint, CGPoint), CGFloat)?
-        let sp = motion.speed
-        if settings.line, !settings.focus, touching, sp > 40, settings.ahead > 0 {
-            let d = motion.direction ?? CGVector(dx: motion.vel.dx / sp, dy: motion.vel.dy / sp)
-            let len = max(24, min(sp * 0.12, settings.ahead))
-            beam = ((p, CGPoint(x: p.x + d.dx * len, y: p.y + d.dy * len)),
-                    motion.direction != nil ? 0.9 : 0.35 * min(1, (sp - 40) / 80))
-        }
+        // The beam (an arrow from the pointer along its motion) belongs to precision; here the trail of fading
+        // outlines along the walk shows the direction.
         if let tg = target, touching {
             outline.show(tg.frame, alpha: tg.kind == .pane ? 0.35 : 1)
         } else if target == nil || !touching {
             if target == nil { outline.hide(fade: 0.1) }
         }
         let trail = settings.ghost && touching && target != nil ? ghost : []
-        guide.update(line: beam?.0, lineAlpha: beam?.1 ?? 0, trail: trail)
+        guide.update(line: nil, trail: trail)
         if let c = cursorTo { placeCursor(c) }   // after the outline has been told where to go
         if !touching, Date() >= activeUntil { outline.hide() }
     }
@@ -1330,63 +1179,12 @@ final class Snap {
         return out
     }
 
-    /// A fast, steady move: the highlight runs ahead along the direction, further the faster it goes, up to `ahead`.
-    /// Returns nil when nothing lies that way (the slow rule then runs), else the ghost on the next target and its
-    /// strength.
-    func chooseFast(_ targets: [Target], _ p: CGPoint, _ d: CGVector) -> (ghost: (CGRect, CGFloat)?, Void)? {
-        let aheadMax = settings.ahead
-        let ahead = min(motion.speed * 0.12, aheadMax)
-        let q = CGPoint(x: p.x + d.dx * ahead, y: p.y + d.dy * ahead)
-        let cands = dedupe(targets, at: q)
-        // How far off the line of motion a target may be: 24 pt, or half the current target's size across the motion.
-        let across = target.map { abs(d.dx) >= abs(d.dy) ? $0.frame.height / 2 : $0.frame.width / 2 } ?? 0
-        let lateralMax = max(24, across)
-        func measure(_ t: Target, limit: CGFloat) -> (score: CGFloat, fwd: CGFloat)? {
-            guard distance(p, t.frame) <= limit else { return nil }
-            if t.frame.contains(p) && !t.frame.contains(q) { return nil }   // the one being left behind
-            let np = nearestPoint(t.frame, q)
-            let vx = np.x - p.x, vy = np.y - p.y
-            let fwd = vx * d.dx + vy * d.dy
-            let lat = abs(vx * d.dy - vy * d.dx)
-            guard fwd > 0 || t.frame.contains(q), lat <= lateralMax else { return nil }
-            return (hypot(q.x - np.x, q.y - np.y) + 3 * lat, fwd)
-        }
-        var best: (Target, CGFloat, CGFloat)?
-        var current: CGFloat?
-        for t in cands {
-            guard let m = measure(t, limit: aheadMax) else { continue }
-            if sameTarget(t, target) { current = m.score }
-            if best == nil || m.score < best!.1 { best = (t, m.score, m.fwd) }
-        }
-        guard let b = best else { return nil }
-        mode = "fast"
-        // Steadiness: switch only to a target scoring 20% better than the current one.
-        if let c = current, !sameTarget(b.0, target), b.1 > 0.8 * c {
-            // keep the current target
-        } else {
-            set(b.0)
-        }
-        aimed = target
-        // The ghost: the best target beyond the chosen one, stronger as the lookahead nears it.
-        var next: (Target, CGFloat)?
-        let chosenFwd = target.flatMap { t in cands.first { sameTarget($0, t) } }.flatMap { measure($0, limit: aheadMax) }?.fwd ?? b.2
-        for t in cands where !sameTarget(t, target) {
-            guard let m = measure(t, limit: aheadMax + 80), m.fwd > chosenFwd + 4 else { continue }
-            if next == nil || m.score < next!.1 { next = (t, m.score) }
-        }
-        let ghost = next.map { n -> (CGRect, CGFloat) in
-            let gap = distance(q, n.0.frame)
-            return (n.0.frame, 0.15 + 0.45 * max(0, min(1, 1 - gap / 80)))
-        }
-        return (ghost, ())
-    }
-
     /// A slow move or none: keep a run-ahead highlight (until `settle`, or until the pointer moves into another
     /// target), else the nearest target within reach, as before.
     func chooseSlow(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) {
         mode = "slow"
         let kept = dedupe(pool.targets, at: p)
-        let keepFor = settings.always ? max(settings.reach, settings.rest) : max(settings.ahead, settings.reach)
+        let keepFor = settings.always ? max(settings.reach, settings.rest) : settings.reach
         if let a = aimed, !pool.editableAtPointer, kept.contains(where: { sameTarget($0, a) }), distance(p, a.frame) <= keepFor,
            settings.settle == 0 || t - lastFast < settings.settle,
            !kept.contains(where: { $0.frame.contains(p) && !sameTarget($0, a) }) {
