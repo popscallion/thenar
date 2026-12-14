@@ -1,12 +1,11 @@
 # syndactyl-snap
 
 Selection snapping for the remote's pointer on macOS. While the thumb is on the remote's touchpad, and for a second
-after it lifts, the nearest clickable thing within a short reach of the pointer is outlined, and a click lands on it.
-Over text, documents and images a click lands exactly where the pointer is. The pointer moves as it always does (the
-receiver is an ordinary USB mouse, with macOS acceleration); only where a click lands changes.
+after it lifts, a target is outlined and a click lands on it. Over editable text a click lands exactly where the
+pointer is.
 
-It learns that the thumb is on the touchpad from the receiver's helper (`../../firmware/receiver-c6/host`), which posts
-a notification for each touch the board reports.
+It learns that the thumb is on the touchpad from the receiver's helper (`../helper`), which posts a notification for
+each touch the board reports, and from the receiver's own movement, read as a HID device.
 
 - `build.sh`: builds `syndactyl-snap.app` here (signed ad hoc unless `SIGN_IDENTITY` names an identity; with an ad-hoc
   signature macOS asks for Accessibility permission again after each rebuild).
@@ -17,42 +16,27 @@ a notification for each touch the board reports.
 - Settings, read every second: `defaults write org.syndactyl.snap reach 40` (points), `linger 1.0` (seconds after a
   lift), `hold 40` (milliseconds a click waits for its button-up), `enabled 1`, `log 1` (each change of target to
   `~/Library/Logs/syndactyl/snap.log`).
-- Directional selection: a fast, steady move makes the highlight run ahead of the pointer along the move, so a flick
-  selects the next target that way, and a click lands on it (the pointer then jumps there). Slow moves snap to the
-  nearest target, as before. `ahead 120` (points the highlight may run ahead; 0 turns this off), `settle 0` (seconds a
-  run-ahead highlight stays when the pointer stops short; 0, it stays until the pointer moves into another target),
-  `line 1` (the beam: an arrow from the pointer along its motion, as long as the lookahead, faint while slow and full
-  once the highlight runs ahead), `ghost 1` (a faint dashed outline on the next target
-  that way while moving). A click with the pointer on editable text always lands exactly there. A touch on
-  the Mac's own trackpad stops snapping at once; another app coming forward clears the highlight.
-- Walking (`walk 1`, the default; `walk 0` goes back to the lookahead above): a fast, steady move lines up every target
-  ahead along its direction, up to `far 800` points, and the pointer's travel along that line steps through them in
-  order. The next target costs `step 30` of travel, each one after `decay 0.85` times the one before (even where targets sit closer than that; the highlight may fall behind the pointer, and
-  a rest brings the pointer to it), and empty space between targets is covered `gain 6` times faster than the pointer
-  moves. The line stays while the pointer keeps to it, at any speed, so a small move on or back steps one target on or
-  back; drifting off it, a lift, or a fast move another way ends it.
-- Always (`always 1`, the default): while the thumb is on the touchpad something is always outlined, the nearest target
-  within 400 points, over text, documents and images too; only editable text is exact (no outline, the click lands where
-  the pointer is). `always 0` goes back to snapping within `reach` only. Jump (`jump 1`): when a walk comes to rest (no
-  movement for 150 ms) or the thumb lifts, the pointer moves onto the outlined target, so what is under the pointer is
-  what is outlined.
-- Levels: a walk climbs out through containers. It first visits what lies ahead inside the smallest thing round the
-  pointer (a row's own buttons), then inside the pane it scrolls in, then the window, then the rest of the screen. After
-  a jump, a straight nudge of 16 points starts a walk from the target the pointer rests on, one target a nudge. A modal
-  sheet is the outer limit: only what is in it counts. Over editable text only a flick of `textflick 1600` points a second or more
-  starts a walk, and it skips the text's own buttons; slower moves there place the caret.
+- Focus (`focus 1`, the default): while the thumb is on the touchpad the remote's movement does not move the pointer.
+  Its travel goes into one running total per axis, draining with `gridleak 250` (ms), and a total that reaches the cost
+  of the next target that way steps the outline there: along a row, or to the next row (the nearest that shares the
+  column). A step costs `step 30`, plus the empty space crossed over `gain 6`, plus `leave 1` steps to leave a container
+  (a pane, the window); targets up to `far 800` points away count, and an empty stretch longer than `gapstop 150` points
+  is a stop of its own. `focusgain 1` scales the travel. The pointer is placed on the outlined target (`cursorlag 20`
+  ms after the outline moves, so the two arrive together). A first touch with nothing outlined, and the linger after a
+  lift, outline the nearest target (`always 1`: within `rest 80` points; `always 0`: within `reach`). `focus 0` goes
+  back to moving the pointer, with the nearest target outlined.
+- Editable text: the pointer moves freely there (slow moves place the caret) and nothing is outlined. The travel still
+  adds up, draining in `textleak 30` (ms), so only a quick deliberate move steps out, past the field's own buttons.
+- Precision: with Play/Pause held the touchpad moves the pointer freely, nothing is outlined, a click lands exactly,
+  and the beam (`line 1`) shows where the pointer is heading. The receiver announces the layer; the helper passes it on.
+- `ghost 1`: a faint outline on the next target along the leading axis, stronger as its total nears the cost.
+- A lift followed by a touch within 150 ms is a blip in the touch reports, not a lift. A touch on the Mac's own trackpad stops
+  snapping at once; another app coming forward clears the outline.
+- Raw input: focus is moved by the receiver's own movement (before macOS accelerates it, and only the remote's) when
+  Input Monitoring is allowed; otherwise by the pointer events' deltas.
 - No outline while a scroll moves the page; the screen is read again 300 ms after it stops.
-- Focus (`focus 1`, the default): while the thumb is on the touchpad, the remote's movement moves focus, not the
-  pointer: snap takes the movement out of the event stream and places the pointer on the outlined target (where nothing
-  is outlined, on the point the movement has reached; `focusgain 1` scales it). Over editable text the pointer moves
-  freely. Precision: with Play/Pause held the touchpad moves the pointer freely, nothing is outlined, and a click lands
-  exactly (the receiver announces the layer; the helper passes it on). `focus 0` goes back to moving the pointer.
-- Raw input: focus is moved by the receiver's own movement, read from it as a HID device (before macOS accelerates it,
-  and only the remote's), when Input Monitoring is allowed; otherwise by the pointer events' deltas.
-- The trail: in focus mode the next three targets along a walk are outlined, each fainter; the beam shows only while
-  Play/Pause is held (precision).
-- Lines cross windows: the menu bar, the Dock and up to two other visible windows within the walk's reach are read with
-  the window under the pointer.
+- Steps cross windows: the menu bar, the Dock and up to two other visible windows within `far` are read with the window
+  under the pointer. A modal sheet is the outer limit: only what is in it counts.
 - A target is outlined only if the app finds it at its own centre (so not when an overlay or another part of the
   window covers it); a scroll throws away everything read before it.
 - The outline: `color` (hex, `FF9F0A` orange by default), `width` (points, 2), `halo` (the dark edge's opacity, 0 to 1,

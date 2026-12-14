@@ -68,6 +68,8 @@ final class RemoteHID {
         live = true
         // Movement from the receiver means the thumb is on its touchpad: this reaches snap before the helper's word.
         if !snap.touching { snap.padDown("raw input") }
-        if snap.focusing() { snap.feed(u == UInt32(kHIDUsage_GD_X) ? n : 0, u == UInt32(kHIDUsage_GD_Y) ? n : 0) }
+        let dx = u == UInt32(kHIDUsage_GD_X) ? n : 0, dy = u == UInt32(kHIDUsage_GD_Y) ? n : 0
+        // In editable text (the pointer moving freely) the travel still counts toward walk 2's step out of it.
+        if snap.focusing() { snap.feed(dx, dy) } else if snap.touching { snap.travel(dx, dy) }
     }
 }

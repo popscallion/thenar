@@ -2,30 +2,27 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // syndactyl-snap: selection snapping for the remote's pointer. While the thumb is on the remote's touchpad (and for a
-// moment after it lifts), the nearest clickable thing within a short reach of the pointer is outlined, and a click lands
-// on it. Over text, documents and images the click goes exactly where the pointer is. The pointer itself moves as it
-// always does (the receiver is an ordinary USB mouse, with macOS acceleration); only where a click lands changes.
+// moment after it lifts), a target is outlined and a click lands on it. Over editable text the click goes exactly where
+// the pointer is.
 //
-// Inputs: distributed notifications "org.syndactyl.pad" with object "down" (the thumb landed) or "up" (it lifted),
-// posted by the receiver's helper from the board's console. Needs Accessibility permission (reading what is on screen,
-// and the event tap that moves a click).
+// Inputs: distributed notifications "org.syndactyl.pad" with object "down" (the thumb landed), "up" (it lifted),
+// "layer-down" and "layer-up" (Play/Pause held: precision), posted by the receiver's helper; and the receiver's own
+// movement, read as a HID device (hid.swift). Needs Accessibility permission (reading what is on screen, and the event
+// tap that moves a click and takes the remote's movement), and Input Monitoring for the raw movement.
+//
+// Focus (focus 1): while the thumb is on the touchpad the remote's movement does not move the pointer. Its travel goes
+// into one running total per axis, draining with gridleak (250 ms), and a total that reaches the cost of the next target
+// that way steps the outline there (walk 2: along a row, or to the next row); the pointer is placed on the outlined
+// target. A first touch with nothing outlined outlines the nearest target. Over editable text the pointer moves freely,
+// and the totals drain in textleak (30 ms), so only a quick deliberate move steps out of the text. With Play/Pause held
+// (precision) the pointer moves freely, nothing is outlined, and a beam shows where it is heading. focus 0: the pointer
+// moves as always and the nearest target within reach is outlined.
 //
 // Settings (defaults write org.syndactyl.snap NAME VALUE; read every second): reach (points, 40), linger (seconds the
 // outline and the snapping stay after a lift, 1.0), hold (milliseconds a click is held while its button-up is awaited,
-// 40), enabled (1). "log" (1) prints each change of target.
-//
-// Directional selection: when the pointer moves quickly and steadily, the highlight runs ahead of it along the direction
-// of motion (further the faster it moves), so a flick selects the next target that way; the pointer itself stays free.
-// When it moves slowly, the nearest target within reach is outlined, as above. Settings: ahead (points the highlight may
-// run ahead of the pointer, 120; 0 turns directional selection off), settle (seconds after the last fast move that a
-// run-ahead highlight stays when the pointer stops short; 0, never settling back), line (1: the beam, an arrow from the
-// pointer along its motion, as long as the lookahead), ghost (1: a faint outline on the next target that way while moving).
-//
-// Walking (walk 1, the default): a fast, steady move instead lines up every target ahead along its direction, up to far
-// (800) points, and the pointer's travel along that line steps through them in order: each target costs at least step
-// (40) points of travel, and the empty space between targets is covered gain (3) times faster than the pointer moves.
-// The line stays while the pointer keeps to it, at any speed, so a small move on or back steps one target on or back;
-// moving off it, a lift, or a fast move another way ends it. walk 0 goes back to the lookahead above.
+// 40), enabled (1), log (1: each change of target). Walk 2: step (30), gain (6), far (800), leave (1), gapstop (150),
+// gridleak, textleak, focusgain (1); always (1) and rest (80) for the nearest target; cursorlag (20); line (the beam
+// in precision); ghost (the faint outline on the next target).
 
 import AppKit
 import ApplicationServices
@@ -40,28 +37,20 @@ struct Settings {
     var enabled = true
     var log = false
     var probe = false
-    var settle: TimeInterval = 0
     var line = true
     var ghost = true
-    var walk = true
-    var grid = false              // walk 2: thumb travel steps along a row and between rows, one running total per axis
     var gridLeak: Int = 250       // ms: how fast each axis's total drains, so jitter never adds up to a step
+    var textLeak: Int = 30        // ms: the same in editable text, so only a quick deliberate move steps out of it
     var step: CGFloat = 30
-    var decay: CGFloat = 0.85
-    var textFlick: CGFloat = 1600
     var gain: CGFloat = 6
     var far: CGFloat = 800
     var rest: CGFloat = 80       // points: with nothing interactive this near, focus rests where it is (no outline)
-    var leave: CGFloat = 1       // steps of extra travel to leave a container (a pane, the window) on a walk
-    var turnMs: Int = 80         // ms a new direction must hold before it starts a new line mid-walk
-    var turnPts: CGFloat = 30    // points focus must travel the new way before a turn mid-walk starts a new line
-    var keepDirMs: Int = 1500    // ms after a walk in which a new flick within 40° of its axis takes that axis (0: off)
-    var gapStop: CGFloat = 150   // points: an empty stretch this long on a walk's line inside a window is a stop (0: off)
+    var leave: CGFloat = 1       // steps of extra travel to leave a container (a pane, the window)
+    var gapStop: CGFloat = 150   // points: an empty stretch this long ahead inside a window is a stop (0: off)
     var cursorLag: Int = 20      // ms the pointer waits after the outline moves, so the two arrive on screen together
     var always = true
     var focus = true
     var focusGain: CGFloat = 1
-    var jump = true
 
     static func read() -> Settings {
         let d = UserDefaults.standard   // the app's own domain, org.syndactyl.snap
@@ -72,25 +61,17 @@ struct Settings {
         if d.object(forKey: "enabled") != nil { s.enabled = d.bool(forKey: "enabled") }
         if d.object(forKey: "log") != nil { s.log = d.bool(forKey: "log") }
         if d.object(forKey: "probe") != nil { s.probe = d.bool(forKey: "probe") }
-        if d.object(forKey: "settle") != nil { s.settle = max(0, min(10, d.double(forKey: "settle"))) }
         if d.object(forKey: "line") != nil { s.line = d.bool(forKey: "line") }
         if d.object(forKey: "ghost") != nil { s.ghost = d.bool(forKey: "ghost") }
-        if d.object(forKey: "walk") != nil { s.walk = d.bool(forKey: "walk") }
-        if d.object(forKey: "grid") != nil { s.grid = d.bool(forKey: "grid") }
         if d.object(forKey: "gridleak") != nil { s.gridLeak = max(20, min(5000, d.integer(forKey: "gridleak"))) }
+        if d.object(forKey: "textleak") != nil { s.textLeak = max(5, min(5000, d.integer(forKey: "textleak"))) }
         if d.object(forKey: "step") != nil { s.step = CGFloat(max(4, min(200, d.double(forKey: "step")))) }
-        if d.object(forKey: "decay") != nil { s.decay = CGFloat(max(0.3, min(1, d.double(forKey: "decay")))) }
         if d.object(forKey: "gain") != nil { s.gain = CGFloat(max(0.5, min(20, d.double(forKey: "gain")))) }
         if d.object(forKey: "focus") != nil { s.focus = d.bool(forKey: "focus") }
         if d.object(forKey: "focusgain") != nil { s.focusGain = CGFloat(max(0.2, min(10, d.double(forKey: "focusgain")))) }
         if d.object(forKey: "always") != nil { s.always = d.bool(forKey: "always") }
-        if d.object(forKey: "jump") != nil { s.jump = d.bool(forKey: "jump") }
-        if d.object(forKey: "textflick") != nil { s.textFlick = CGFloat(max(100, min(5000, d.double(forKey: "textflick")))) }
         if d.object(forKey: "rest") != nil { s.rest = CGFloat(max(10, min(1000, d.double(forKey: "rest")))) }
         if d.object(forKey: "leave") != nil { s.leave = CGFloat(max(0, min(10, d.double(forKey: "leave")))) }
-        if d.object(forKey: "turnms") != nil { s.turnMs = max(0, min(500, d.integer(forKey: "turnms"))) }
-        if d.object(forKey: "turnpts") != nil { s.turnPts = CGFloat(max(0, min(300, d.double(forKey: "turnpts")))) }
-        if d.object(forKey: "keepdirms") != nil { s.keepDirMs = max(0, min(5000, d.integer(forKey: "keepdirms"))) }
         if d.object(forKey: "gapstop") != nil { s.gapStop = CGFloat(max(0, min(2000, d.double(forKey: "gapstop")))) }
         if d.object(forKey: "cursorlag") != nil { s.cursorLag = max(0, min(200, d.integer(forKey: "cursorlag"))) }
         if d.object(forKey: "far") != nil { s.far = CGFloat(max(100, min(3000, d.double(forKey: "far")))) }
@@ -141,6 +122,7 @@ let exactRoles: Set<String> = [
 /// Editable text: a click with the pointer on it is never moved.
 let editableRoles: Set<String> = ["AXTextArea", "AXTextField", "AXSearchField", "AXComboBox"]
 let innerControlReach: CGFloat = 6   // a control inside a row wins within this many points of the pointer
+let textStandIn = "editable text"    // the role of walk 2's stand-in for the text field the pointer is in
 
 enum Kind { case control, row, generic, pane }   // pane: an empty stretch of a window a walk stops in
 
@@ -298,18 +280,13 @@ final class OutlineView: NSView {
 
 // MARK: - Motion
 
-/// The pointer's smoothed velocity, sampled every frame. A reversal resets the smoothing at once; the direction counts
-/// only when the pointer moves fast and steadily (below that speed, or when the direction wavers, it is jitter).
+/// The pointer's smoothed velocity, sampled every frame in precision (for the beam). A reversal resets the smoothing at
+/// once.
 struct Motion {
     var last: CGPoint?
     var lastT: TimeInterval = 0
     var vel = CGVector.zero                 // points per second
-    var dirs = [(t: TimeInterval, d: CGVector)]()
     let tau = 0.06                          // smoothing time constant, seconds
-    let fastSpeed: CGFloat = 120            // points per second
-    let maxSpread: CGFloat = 35             // degrees over the last 100 ms
-    let axisSnap: CGFloat = 30              // degrees: within this of an axis, the move counts as straight (20 until
-                                            // 2026-12-09: 81 of 398 flicks fell at 20 to 30, a cluster just past it)
 
     var speed: CGFloat { (vel.dx * vel.dx + vel.dy * vel.dy).squareRoot() }
 
@@ -318,46 +295,19 @@ struct Motion {
         guard let l = last else { return }
         let dt = t - lastT
         guard dt > 0.002 else { return }
-        if dt > 0.25 { vel = .zero; dirs.removeAll(); return }
+        if dt > 0.25 { vel = .zero; return }
         let raw = CGVector(dx: (p.x - l.x) / CGFloat(dt), dy: (p.y - l.y) / CGFloat(dt))
         let rs = (raw.dx * raw.dx + raw.dy * raw.dy).squareRoot()
         if rs > 30, speed > 30, raw.dx * vel.dx + raw.dy * vel.dy < 0 {
             vel = raw                       // a reversal cancels at once
-            dirs.removeAll()
         } else {
             let a = CGFloat(1 - exp(-dt / tau))
             vel = CGVector(dx: vel.dx + (raw.dx - vel.dx) * a, dy: vel.dy + (raw.dy - vel.dy) * a)
         }
-        if rs > 30 { dirs.append((t, CGVector(dx: raw.dx / rs, dy: raw.dy / rs))) }
-        dirs.removeAll { t - $0.t > 0.1 }
-    }
-
-    /// The direction of a fast, steady move (snapped to an axis when near one), or nil.
-    var direction: CGVector? {
-        let s = speed
-        guard s >= fastSpeed, dirs.count >= 2 else { return nil }
-        let u = CGVector(dx: vel.dx / s, dy: vel.dy / s)
-        let cosMax = cos(maxSpread * .pi / 180)
-        guard dirs.allSatisfy({ $0.d.dx * u.dx + $0.d.dy * u.dy >= cosMax }) else { return nil }
-        let sinSnap = sin(axisSnap * .pi / 180)
-        if abs(u.dy) <= sinSnap { return CGVector(dx: u.dx > 0 ? 1 : -1, dy: 0) }
-        if abs(u.dx) <= sinSnap { return CGVector(dx: 0, dy: u.dy > 0 ? 1 : -1) }
-        return u
     }
 }
 
-/// Walking: the line a fast move lined up, and the targets along it with the travel that reaches each.
-struct Run {
-    var origin: CGPoint
-    var dir: CGVector
-    var halfWidth: CGFloat
-    var lane: [(target: Target, at: CGFloat)] = []
-    var laneFrom: TimeInterval = -1   // the pool the lane was read from
-    var skip: CGRect? = nil           // editable text the line leaves: its own buttons are not on it
-    var shift = CGVector.zero         // where focus was when the line began, less its origin: travel counts from there
-}
-
-// MARK: - The guide (a line to a run-ahead highlight, a ghost on the next target)
+// MARK: - The guide (the beam in precision, the trail of the next target)
 
 final class Guide {
     let panel: NSPanel
@@ -459,33 +409,23 @@ final class Snap {
     var motion = Motion()
     var pool: Pool?
     var fetching = false
-    var aimed: Target?          // the target a fast move ran ahead to
-    var run: Run?               // walking: the line of targets a fast move lined up
-    var restAnchor: CGPoint?    // where a jump left the pointer: a nudge from here starts a walk
-    var touchFrom: CGPoint?     // focus as the thumb landed: a nudge is measured from here, so drift before snap
-                                // learned of the touch (the pointer moves freely until then) does not count as one
+    var aimed: Target?          // the target a step went to: kept while the pointer rests near it (chooseSlow)
     var lastFrameAt: TimeInterval = 0
-    var lastDir: CGVector?      // the direction of the latest walk: the pointer keeps its place across it
+    var lastDir: CGVector?      // the direction of the latest step: the pointer keeps its place across it
     var cursorGen = 0
-    var turnDir: CGVector?      // a direction differing from the walk's, and since when it has held
-    var turnSince: TimeInterval = 0
-    var turnFrom = CGPoint.zero   // where focus was when the new direction appeared
-    var walkEnded: TimeInterval = 0   // when the latest walk ended
     var gridAcc = CGVector.zero       // walk 2: travel not yet spent on a step, per axis
     var gridT: TimeInterval = 0
     var gridCands: (when: TimeInterval, list: [Target])?   // walk 2's candidates, for the pool fetched at `when`
     // Focus (focus 1): while the thumb is on the touchpad the remote's movement moves a point of its own (vp), not the
     // pointer; the pointer is placed on the outlined target (on vp where nothing is outlined). Over editable text, and
-    // with Play/Pause held (precision), the pointer moves freely and vp follows it.
+    // with Play/Pause held (precision), the pointer moves freely and vp follows it. While a target is outlined vp is
+    // kept on the pointer's resting point (placed), so it is the free position only while nothing is.
     var vp: CGPoint?
     var precision = false
     var fedTotal: CGFloat = 0     // movement received this touch (|dx| + |dy|), for comparing with the receiver's count
     var placed: CGPoint?
     var lastScroll: TimeInterval = 0
     var scrollQuietUntil: TimeInterval = 0
-    var lastMoved: TimeInterval = 0
-    var lastP = CGPoint.zero
-    var lastFast: TimeInterval = 0
     var mode = "slow"
     let queue = DispatchQueue(label: "org.syndactyl.snap.scan", qos: .userInteractive)
     var scans = 0, scanMsTotal = 0.0, scanMsWorst = 0.0
@@ -505,8 +445,6 @@ final class Snap {
         pendingUp?.cancel()
         pendingUp = nil
         aimed = nil
-        run = nil
-        restAnchor = nil
         pool = nil
         set(nil)
         outline.hide(fade: 0.1)
@@ -519,8 +457,6 @@ final class Snap {
     func refresh(_ why: String) {
         if settings.log { say("refresh: \(why)") }
         aimed = nil
-        run = nil
-        restAnchor = nil
         pool = nil
         set(nil)
         queue.async { indexDirty = true; shownCache.removeAll() }
@@ -533,8 +469,6 @@ final class Snap {
         scrollQuietUntil = max(scrollQuietUntil, now() + 0.25)
         if target != nil { set(nil) }
         aimed = nil
-        run = nil
-        restAnchor = nil
         outline.hide(fade: 0.05)
         guide.update(line: nil, trail: [])
         pool = nil
@@ -548,8 +482,6 @@ final class Snap {
         scrollQuietUntil = t + 0.3
         if target != nil { set(nil) }
         aimed = nil
-        run = nil
-        restAnchor = nil
         outline.hide(fade: 0.05)
         guide.update(line: nil, trail: [])
         guard t - lastScroll > 0.2 else { return }
@@ -573,9 +505,8 @@ final class Snap {
         gridAcc = .zero
         gridT = 0
         touching = true
-        // Focus is where the last jump left it; if the pointer drifted before this touch reached snap, put it back.
-        vp = restAnchor ?? target.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) } ?? pointer()
-        touchFrom = vp
+        // Focus starts on the target still outlined from the last touch, else where the pointer is.
+        vp = target.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) } ?? pointer()
         placed = nil
         touchedAt = now()
         snap.queue.async { indexDirty = true; Recognizer.shared.results.removeAll() }
@@ -597,12 +528,7 @@ final class Snap {
         if settings.log { say(String(format: "pad up (focus fed %.0f; raw input %@, %d movement values, %.0f; %d other)", fedTotal, RemoteHID.shared.live ? "live" : "not live", RemoteHID.shared.values, RemoteHID.shared.total, RemoteHID.shared.other)) }
         fedTotal = 0; RemoteHID.shared.total = 0; RemoteHID.shared.values = 0; RemoteHID.shared.other = 0
         touching = false
-        touchFrom = nil
-        let walking = run != nil
-        run = nil
-        if walking { walkEnded = now() }
         gridAcc = .zero
-        restAnchor = nil
         activeUntil = Date().addingTimeInterval(settings.linger)
         // A lift moves the thumb: keep the target from just before it.
         let before = targetAt(at - 0.05)
@@ -610,13 +536,12 @@ final class Snap {
             if aimed != nil { aimed = before }
             set(before)
         }
-        if walking, settings.jump, let b = before, !b.frame.contains(pointer()) { jump(to: b, "lift") }
     }
 
     /// Whether the remote's movement now moves focus (true) or the pointer (false).
     func focusing() -> Bool {
         guard settings.focus, settings.enabled, trustedNow, touching, !precision else { return false }
-        if run == nil, let pl = pool, pl.editableAtPointer, let f = pl.editableFrame, f.contains(vp ?? pointer()) { return false }
+        if let pl = pool, pl.editableAtPointer, let f = pl.editableFrame, f.contains(vp ?? pointer()) { return false }
         return true
     }
 
@@ -625,8 +550,7 @@ final class Snap {
         var v = vp ?? pointer()
         v.x += dx * settings.focusGain
         v.y += dy * settings.focusGain
-        gridAcc.dx += dx * settings.focusGain
-        gridAcc.dy += dy * settings.focusGain
+        travel(dx, dy)
         let screens = NSScreen.screens.reduce(CGRect.null) { r, s in
             let h = NSScreen.screens.first?.frame.height ?? s.frame.height
             return r.union(CGRect(x: s.frame.minX, y: h - s.frame.maxY, width: s.frame.width, height: s.frame.height))
@@ -636,11 +560,17 @@ final class Snap {
         vp = v
     }
 
+    /// The thumb's travel toward walk 2's next step. Focus movement adds to it (feed), and so does the free pointer's in
+    /// editable text, where it drains faster (`textleak`), so a quick deliberate move steps out of the text.
+    func travel(_ dx: CGFloat, _ dy: CGFloat) {
+        gridAcc.dx += dx * settings.focusGain
+        gridAcc.dy += dy * settings.focusGain
+    }
+
     func layer(_ down: Bool) {
         if settings.log { say("layer \(down ? "down: precision" : "up")") }
         precision = down
-        run = nil
-        restAnchor = nil
+        gridAcc = .zero
         if down {
             set(nil)
             outline.hide(fade: 0.05)
@@ -650,13 +580,13 @@ final class Snap {
         }
     }
 
-    /// Where the pointer rests on a target: its centre along the walk's direction, and across it the pointer keeps the
-    /// place it had, as far as that lies inside the target (so walking down a column of rows of different widths, or
+    /// Where the pointer rests on a target: its centre along the latest step's direction, and across it the pointer keeps
+    /// the place it had, as far as that lies inside the target (so stepping down a column of rows of different widths, or
     /// along a row of buttons of different heights, it does not jump from side to side).
     func restPoint(_ tg: Target) -> CGPoint {
         let f = tg.frame
         let c = CGPoint(x: f.midX, y: f.midY)
-        guard let d = run?.dir ?? lastDir else { return c }
+        guard let d = lastDir else { return c }
         let prev = placed ?? pointer()
         let inner = f.insetBy(dx: min(10, f.width / 4), dy: min(10, f.height / 4))
         if abs(d.dy) >= abs(d.dx) {
@@ -674,20 +604,6 @@ final class Snap {
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(settings.cursorLag)) { [weak self] in
             if self?.cursorGen == gen { moveCursor(to: p) }
         }
-    }
-
-    /// Move the pointer onto a target; the walk that led there ends, and the target stays outlined.
-    func jump(to tg: Target, _ why: String) {
-        let c = restPoint(tg)
-        placeCursor(c)
-        placed = c
-        if vp != nil { vp = c }
-        run = nil
-        aimed = tg
-        lastP = c
-        restAnchor = c
-        touchFrom = nil   // a nudge from here is measured from the target the pointer now rests on
-        if settings.log { say("jump (\(why)) to \(Int(c.x)),\(Int(c.y))") }
     }
 
     func targetAt(_ t: TimeInterval) -> Target? {
@@ -748,8 +664,9 @@ final class Snap {
             }
             return
         }
-        let p = settings.focus && touching ? (vp ?? pointer()) : pointer()
-        motion.update(p, t)
+        // Focus: the pool is read round the pointer's resting point while a target is outlined, round vp otherwise.
+        let free = vp ?? pointer()
+        let p = settings.focus && touching ? (focusing() && target != nil ? placed ?? free : free) : pointer()
         guard active else {
             if target != nil { set(nil) }
             aimed = nil
@@ -758,8 +675,7 @@ final class Snap {
             return
         }
         if t < scrollQuietUntil { return }   // scrolling: no outline, no fetch
-        let walking = settings.walk
-        let radius = max(settings.reach, walking ? settings.far + 60 : 0) + 10
+        let radius = max(settings.reach, settings.far + 60) + 10
         if !fetching, pool.map({ t - $0.when > 0.05 || hypot($0.at.x - p.x, $0.at.y - p.y) > 20 }) ?? true {
             fetching = true
             queue.async {
@@ -777,25 +693,11 @@ final class Snap {
         }
         guard let pool = pool else { return }
         var ghost = [(CGRect, CGFloat)]()
-        if walking {
+        if settings.focus, touching {
             let inText = pool.editableAtPointer && (pool.editableFrame.map { $0.contains(p) } ?? true)
-            if settings.grid, touching, !inText {
-                ghost = chooseGrid(pool, p, t)
-            } else {
-                let w = chooseWalk(pool, p, t)
-                if w.walking { ghost = w.ghost } else { chooseSlow(pool, p, t) }
-            }
+            ghost = chooseGrid(pool, p, t, inText: inText)
         } else {
-            chooseSlow(pool, p, t)
-        }
-        // Focus: vp is tethered to the outlined target while no walk runs (24 points round it), so it cannot drift off
-        // and pull focus somewhere far; going further is a nudge or a flick, from the target's centre.
-        if focusing(), run == nil, let tg = target, var v = vp {
-            let leash = tg.frame.insetBy(dx: -24, dy: -24)
-            v.x = min(max(v.x, leash.minX), leash.maxX)
-            v.y = min(max(v.y, leash.minY), leash.maxY)
-            vp = v
-            if restAnchor == nil { restAnchor = CGPoint(x: tg.frame.midX, y: tg.frame.midY) }
+            chooseSlow(pool, p, t)   // focus off, or after a lift: the nearest target
         }
         // Focus: the pointer sits on the outlined target, or on vp where nothing is outlined.
         var cursorTo: CGPoint?
@@ -808,15 +710,10 @@ final class Snap {
                 cursorTo = want
                 placed = want
             }
+            vp = want   // the thumb's movement goes to the steps; focus does not drift off the outlined target
         }
-        // At rest after a walk: the pointer jumps onto the target, so what is under it is what is outlined.
-        if hypot(p.x - lastP.x, p.y - lastP.y) > 0.5 { lastMoved = t }
-        lastP = p
-        if settings.jump, run != nil, touching, let tg = target, !tg.frame.contains(p), t - lastMoved > 0.15 {
-            jump(to: tg, "rest")
-        }
-        // The beam (an arrow from the pointer along its motion) belongs to precision; here the trail of fading
-        // outlines along the walk shows the direction.
+        // The beam (an arrow from the pointer along its motion) belongs to precision; here a faint outline on the next
+        // target shows where the thumb's travel is heading.
         if let tg = target, touching {
             outline.show(tg.frame, alpha: tg.kind == .pane ? 0.35 : 1)
         } else if target == nil || !touching {
@@ -828,41 +725,50 @@ final class Snap {
         if !touching, Date() >= activeUntil { outline.hide() }
     }
 
-    /// Walking: a fast, steady move lines up the targets ahead; the pointer's travel along the line steps through them.
-    /// After a jump, a small straight nudge starts one too, from the target the pointer rests on. Over editable text
-    /// only a deliberate flick starts one (slow moves there place the caret), and it leaves the text for what is beyond.
-    /// Returns walking false when there is no line (the slow rule then runs).
     /// Walk 2. No direction is read from the thumb's path: its travel goes into one running total per axis, each draining
     /// with `gridleak`, and a total that reaches the cost of the next target that way steps focus there. Along a row the
     /// next target is the nearest one ahead that shares the row (its extent across overlaps the row's), across rows the
     /// nearest that shares the column; a staggered layout falls back to the nearest ahead. A long empty stretch is a stop
-    /// of its own (a pane). Costs as for a walk: `step`, plus the gap over `gain`, plus `leave` steps to leave a container.
-    func chooseGrid(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) -> [(CGRect, CGFloat)] {
+    /// of its own (a pane). Costs: `step`, plus the gap over `gain`, plus `leave` steps to leave a container.
+    ///
+    /// In editable text the pointer moves freely (slow moves place the caret) and nothing is outlined, but the thumb's
+    /// travel still adds up, draining in `textleak` instead, so only a quick deliberate move steps out: from a stand-in
+    /// for the field, past its own buttons.
+    func chooseGrid(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval, inText: Bool) -> [(CGRect, CGFloat)] {
         let dt = gridT > 0 ? min(0.5, t - gridT) : 0
         gridT = t
-        let k = CGFloat(exp(-dt / (Double(settings.gridLeak) / 1000)))
+        let k = CGFloat(exp(-dt / (Double(inText ? settings.textLeak : settings.gridLeak) / 1000)))
         gridAcc.dx *= k; gridAcc.dy *= k
-        if target == nil {   // nothing in focus yet: the nearest target, as at rest
+        var from: Target?   // where the next step starts, when not the outlined target: the text field's stand-in
+        if inText {
+            chooseSlow(pool, p, t)   // nothing outlined, unless the pointer is on one of the field's own buttons
+            guard let f = pool.editableFrame else { gridAcc = .zero; return [] }
+            from = Target(frame: f, role: textStandIn, label: "", kind: .control)
+        } else if target == nil {   // nothing in focus yet: the nearest target, as at rest
             chooseSlow(pool, p, t)
             if target == nil { gridAcc = .zero; return [] }
         }
         mode = "walk"
         for _ in 0..<4 {   // a fast swipe may cross several targets in one frame
-            guard let cur = target else { break }
+            guard let cur = from ?? target else { break }
             let order: [Int] = abs(gridAcc.dx) >= abs(gridAcc.dy) ? [0, 1] : [1, 0]
             var stepped = false
             for axis in order {
                 let a = axis == 0 ? gridAcc.dx : gridAcc.dy
                 guard abs(a) > 0.5 else { continue }
                 let d = axis == 0 ? CGVector(dx: a > 0 ? 1 : -1, dy: 0) : CGVector(dx: 0, dy: a > 0 ? 1 : -1)
-                guard let (next, cost) = gridNext(pool, from: cur, dir: d) else {
+                guard let (next, cost) = gridNext(pool, from: cur, dir: d, at: from == nil ? nil : p) else {
                     if axis == 0 { gridAcc.dx = 0 } else { gridAcc.dy = 0 }   // nothing that way: no credit builds up
                     continue
                 }
                 guard abs(a) >= cost else { continue }
                 if axis == 0 { gridAcc.dx -= d.dx * cost } else { gridAcc.dy -= d.dy * cost }
                 lastDir = d
-                lastFast = t
+                if from != nil {   // out of the text: focus moves again, from the target stepped to
+                    from = nil
+                    placed = nil
+                    vp = restPoint(next)
+                }
                 set(next)
                 aimed = next
                 if settings.log { say("grid: \(next.role) \"\(next.label.prefix(60))\" \(shownKey(next))") }
@@ -872,19 +778,20 @@ final class Snap {
             if !stepped { break }
         }
         // The trail: the next target along the leading axis, stronger as its total nears the cost.
-        guard let cur = target else { return [] }
+        guard let cur = from ?? target else { return [] }
         let lead = abs(gridAcc.dx) >= abs(gridAcc.dy)
         let a = lead ? gridAcc.dx : gridAcc.dy
         guard abs(a) > 0.5 else { return [] }
         let d = lead ? CGVector(dx: a > 0 ? 1 : -1, dy: 0) : CGVector(dx: 0, dy: a > 0 ? 1 : -1)
-        guard let (next, cost) = gridNext(pool, from: cur, dir: d) else { return [] }
+        guard let (next, cost) = gridNext(pool, from: cur, dir: d, at: from == nil ? nil : p) else { return [] }
         return [(next.frame, 0.2 + 0.5 * min(1, abs(a) / cost))]
     }
 
-    /// The next target from `cur` one way along an axis, and the travel that reaches it.
-    func gridNext(_ pool: Pool, from cur: Target, dir d: CGVector) -> (Target, CGFloat)? {
+    /// The next target from `cur` one way along an axis, and the travel that reaches it. `at`: where the pointer is in
+    /// it, when not its resting point (in editable text).
+    func gridNext(_ pool: Pool, from cur: Target, dir d: CGVector, at: CGPoint? = nil) -> (Target, CGFloat)? {
         let horizontal = d.dx != 0
-        let anchor = placed.flatMap { cur.frame.insetBy(dx: -2, dy: -2).contains($0) ? $0 : nil } ?? restPoint(cur)
+        let anchor = at ?? placed.flatMap { cur.frame.insetBy(dx: -2, dy: -2).contains($0) ? $0 : nil } ?? restPoint(cur)
         // The row (or column) is the current target's own extent across, narrowed round the pointer in a tall or wide one
         // (a pane, a long row): a row of buttons beside a tall pane is not on every line through it.
         let half = horizontal ? min(cur.frame.height, 40) / 2 : min(cur.frame.width, 120) / 2
@@ -913,6 +820,7 @@ final class Snap {
             let mid = (ca.lo + ca.hi) / 2
             // Ahead: past the current target's far side, or, for one inside it (a row's own buttons), past the pointer.
             let inside = cur.frame.insetBy(dx: -1, dy: -1).contains(c.frame)
+            if inside, cur.role == textStandIn { continue }   // a text field's own buttons are not a way out of it
             let from = inside ? anchorAlong : curAlong.hi
             guard mid > (inside ? anchorAlong : (curAlong.lo + curAlong.hi) / 2) + 2, ca.hi > from - 1 else { continue }
             let gap = max(0, ca.lo - from)
@@ -941,114 +849,6 @@ final class Snap {
         return (b.t, settings.step + b.gap / settings.gain + climb)
     }
 
-    func chooseWalk(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) -> (walking: Bool, ghost: [(CGRect, CGFloat)]) {
-        let inText = pool.editableAtPointer && pool.editableFrame.map { $0.contains(p) } ?? pool.editableAtPointer
-        if let d = motion.direction, !inText || motion.speed >= settings.textFlick {
-            lastFast = t
-            if let r = run, r.dir.dx * d.dx + r.dir.dy * d.dy >= cos(50 * .pi / 180) {   // a wobble is not a new line
-                turnDir = nil   // the same line: carry on along it
-            } else if run != nil {
-                // Another direction mid-walk starts a new line only once it has held for `turnms`: a brief wobble
-                // while walking along a row does not turn the walk up into the menu bar.
-                // ... and once focus has travelled `turnpts` the new way: a sideways slip along a row is short, a turn is not.
-                if let td = turnDir, td.dx * d.dx + td.dy * d.dy >= cos(30 * .pi / 180) {
-                    let went = (p.x - turnFrom.x) * td.dx + (p.y - turnFrom.y) * td.dy
-                    if t - turnSince >= Double(settings.turnMs) / 1000 && went >= settings.turnPts {
-                        turnDir = nil; startRun(from: p, dir: d, pool: pool, "flick")
-                    }
-                } else {
-                    turnDir = d
-                    turnSince = t
-                    turnFrom = p
-                }
-            } else {
-                startRun(from: p, dir: d, pool: pool, "flick")
-            }
-        } else if run == nil, let a = restAnchor, !inText {
-            let from = touchFrom ?? a
-            let vx = p.x - from.x, vy = p.y - from.y, len = hypot(vx, vy)
-            if len >= 16 {
-                var d = CGVector(dx: vx / len, dy: vy / len)
-                let sinSnap = sin(35 * CGFloat.pi / 180)   // a nudge's first points wobble: snap to an axis generously
-                if abs(d.dy) <= sinSnap { d = CGVector(dx: d.dx > 0 ? 1 : -1, dy: 0) }
-                else if abs(d.dx) <= sinSnap { d = CGVector(dx: 0, dy: d.dy > 0 ? 1 : -1) }
-                lastFast = t
-                startRun(from: a, dir: d, pool: pool, "nudge")
-            }
-        }
-        guard var r = run else { return (false, []) }
-        let vx = p.x - r.shift.dx - r.origin.x, vy = p.y - r.shift.dy - r.origin.y
-        let s = vx * r.dir.dx + vy * r.dir.dy            // travel along the line
-        let off = abs(vx * r.dir.dy - vy * r.dir.dx)     // drift off it
-        if off > max(40, r.halfWidth * 2) || s < -settings.step || (settings.settle > 0 && t - lastFast > settings.settle) {
-            if settings.log { say(off > max(40, r.halfWidth * 2) ? "walk: off the line" : "walk: ended") }
-            run = nil
-            walkEnded = t
-            return (false, [])
-        }
-        if r.laneFrom != pool.when {
-            r.lane = lane(pool, origin: r.origin, dir: r.dir, halfWidth: r.halfWidth, skip: r.skip)
-            r.laneFrom = pool.when
-        }
-        mode = "walk"
-        // The last target whose travel has been reached; going back, a target is kept until 4 points short of it.
-        var k = -1
-        for (i, e) in r.lane.enumerated() where e.at <= s { k = i }
-        if let cur = r.lane.firstIndex(where: { sameTarget($0.target, target) }), k == cur - 1, s > r.lane[cur].at - 4 { k = cur }
-        if k >= 0 {
-            if !sameTarget(r.lane[k].target, target) { lastFast = t }   // a step counts as motion for `settle`
-            set(r.lane[k].target)
-            aimed = target
-        }
-        run = r
-        guard !r.lane.isEmpty else { return (false, []) }   // nothing that way (yet): the slow rule; the line stays
-        // The trail: the next three targets on, each fainter; the first grows stronger as the travel nears it.
-        var trail = [(CGRect, CGFloat)]()
-        for j in 1...3 where k + j < r.lane.count {
-            var a: CGFloat = [0.45, 0.25, 0.12][j - 1]
-            if j == 1 {
-                let from = k >= 0 ? r.lane[k].at : 0, to = r.lane[k + 1].at
-                a += 0.25 * (to > from ? max(0, min(1, (s - from) / (to - from))) : 1)
-            }
-            trail.append((r.lane[k + j].target.frame, a))
-        }
-        return (true, trail)
-    }
-
-    func startRun(from p: CGPoint, dir d0: CGVector, pool: Pool, _ why: String) {
-        // A fresh flick soon after a walk, within 40° of that walk's axis, keeps the axis: going on along a row a slightly
-        // tilted flick does not leave it. Mid-walk turns are not affected (they go through `turnpts`).
-        var d = d0
-        if why == "flick", run == nil, settings.keepDirMs > 0, let ld = lastDir, now() - walkEnded < Double(settings.keepDirMs) / 1000 {
-            let ax = abs(ld.dx) >= abs(ld.dy) ? CGVector(dx: 1, dy: 0) : CGVector(dx: 0, dy: 1)
-            let c = d0.dx * ax.dx + d0.dy * ax.dy
-            if abs(c) >= cos(40 * .pi / 180) { d = c > 0 ? ax : CGVector(dx: -ax.dx, dy: -ax.dy) }
-        }
-        // The line starts from the target the outline is on, not from where focus wandered while the direction was
-        // still being read: on a top row 8 points below the menu bar, that wander alone put a sideways line in the
-        // menu bar. Focus's own place inside the target is kept (clamped inside it), and travel counts from where it is.
-        var o = p
-        if let tg = target {
-            let f = tg.frame, inner = f.insetBy(dx: min(10, f.width / 4), dy: min(10, f.height / 4))
-            o = CGPoint(x: min(max(p.x, inner.minX), inner.maxX), y: min(max(p.y, inner.minY), inner.maxY))
-        }
-        var r = Run(origin: o, dir: d, halfWidth: 24)   // the line: 24 points either side (a row's width does not widen it)
-        r.shift = CGVector(dx: p.x - o.x, dy: p.y - o.y)
-        // Leaving editable text: what lies inside it (its own buttons) is skipped.
-        if pool.editableAtPointer, let f = pool.editableFrame, f.contains(o) { r.skip = f }
-        run = r
-        lastDir = d
-        restAnchor = nil
-        if settings.log {
-            say(String(format: "walk (%@): from %d,%d toward %.2f,%.2f", why, Int(o.x), Int(o.y), d.dx, d.dy)
-                + (r.shift.dx != 0 || r.shift.dy != 0 ? String(format: " (focus at %d,%d)", Int(p.x), Int(p.y)) : ""))
-        }
-    }
-
-    /// The targets ahead of origin along dir, within halfWidth of the line and `far` of origin, in order, each with the
-    /// pointer travel that reaches it: at least `step` more than the one before, or the gap between them over `gain`.
-    /// The order climbs out through containers: first what lies ahead inside the smallest container round the origin
-    /// (a row's own buttons), then inside the next (the pane it scrolls in), then the window, then the rest of the screen.
     /// The empty area round a point, as seen: bounded by the controls and rows on each side (text inside it does not
     /// bound it), by the window on top there, and by windows in front of that one. Nil when it is under 60 pt either way
     /// or covered.
@@ -1088,112 +888,13 @@ final class Snap {
         return r.width >= 60 && r.height >= 60 ? r : nil
     }
 
-    /// An empty stretch of a window longer than `gapstop` along an axis-aligned line becomes a stop of its own (a pane:
-    /// a chat, a message, a document with nothing to snap to on the line), between the targets either side of it or after
-    /// the last one up to the window's edge, so a walk can land in it instead of jumping over it. Its frame is the empty
-    /// area round the stretch as seen: bounded by the controls and rows on each side (text inside it does not bound
-    /// it), by its window, and by any window lying over it.
-    func withGapStops(_ row: [(t: Target, f: CGFloat, lat: CGFloat, band: Int, fMax: CGFloat)], pool: Pool, origin o: CGPoint,
-                      dir d: CGVector) -> [(t: Target, f: CGFloat, lat: CGFloat, band: Int, fMax: CGFloat)] {
-        let minGap = settings.gapStop
-        let horizontal = abs(d.dx) > 0.999, vertical = abs(d.dy) > 0.999
-        guard minGap > 0, horizontal || vertical else { return row }
-        func at(_ f: CGFloat) -> CGPoint { CGPoint(x: o.x + d.dx * f, y: o.y + d.dy * f) }
-        func along(_ p: CGPoint) -> CGFloat { (p.x - o.x) * d.dx + (p.y - o.y) * d.dy }
-        func paneFrame(around mid: CGPoint) -> CGRect? { paneRect(pool, around: mid, horizontal: horizontal) }
-        func stop(from a: CGFloat, to b: CGFloat, band: Int) -> (t: Target, f: CGFloat, lat: CGFloat, band: Int, fMax: CGFloat)? {
-            guard let r = paneFrame(around: at((a + b) / 2)), !r.contains(o) else { return nil }
-            let near = min(along(CGPoint(x: r.minX, y: r.minY)), along(CGPoint(x: r.maxX, y: r.maxY)))
-            let far = max(along(CGPoint(x: r.minX, y: r.minY)), along(CGPoint(x: r.maxX, y: r.maxY)))
-            guard far - max(0, near) > minGap else { return nil }
-            let t = Target(frame: r, role: "pane", label: "", kind: .pane)
-            return (t, max(0, near) + min(40, (far - max(0, near)) / 4), 0, band, far)
-        }
-        // Where the line leaves what it starts on: the outlined target's far side.
-        var edge: CGFloat = 0
-        if let tg = target, tg.frame.contains(o) {
-            for x in [tg.frame.minX, tg.frame.maxX] { for y in [tg.frame.minY, tg.frame.maxY] {
-                edge = max(edge, (x - o.x) * d.dx + (y - o.y) * d.dy)
-            } }
-        }
-        var out = [(t: Target, f: CGFloat, lat: CGFloat, band: Int, fMax: CGFloat)]()
-        for e in row {
-            if e.f - edge > minGap, let s = stop(from: edge, to: e.f, band: e.band) { out.append(s) }
-            out.append(e)
-            edge = max(edge, e.fMax)
-        }
-        // After the last target: the rest of the window the line starts in.
-        if let win = pool.containers.filter({ $0.contains(o) }).max(by: { $0.width * $0.height < $1.width * $1.height }) {
-            var end: CGFloat = 0
-            for x in [win.minX, win.maxX] { for y in [win.minY, win.maxY] { end = max(end, (x - o.x) * d.dx + (y - o.y) * d.dy) } }
-            if end - edge > minGap, let s = stop(from: edge, to: end, band: out.last?.band ?? 0) { out.append(s) }
-        }
-        return out
-    }
-
-    func lane(_ pool: Pool, origin o: CGPoint, dir d: CGVector, halfWidth: CGFloat, skip: CGRect?) -> [(target: Target, at: CGFloat)] {
-        let targets = pool.targets
-        // The levels round the origin, smallest first: targets containing it (a row), then scroll areas, sheets, windows.
-        var levels = targets.filter { $0.frame.contains(o) }.map { $0.frame }
-        levels += pool.containers.filter { $0.contains(o) }
-        levels.sort { $0.width * $0.height < $1.width * $1.height }
-        // Candidates: the usual nesting rules, plus whatever lies inside the smallest target round the origin (a row's
-        // own buttons, which those rules drop unless the pointer is beside them).
-        var cands = dedupe(targets, at: o)
-        if let inner = targets.filter({ $0.frame.contains(o) }).min(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
-            for t in targets where !sameTarget(t, inner) && inner.frame.insetBy(dx: -1, dy: -1).contains(t.frame)
-                && !cands.contains(where: { sameTarget($0, t) }) {
-                cands.append(t)
-            }
-        }
-        var row = [(t: Target, f: CGFloat, lat: CGFloat, band: Int, fMax: CGFloat)]()
-        for tg in cands where !tg.frame.contains(o) {
-            let c = CGPoint(x: tg.frame.midX, y: tg.frame.midY)
-            if let sk = skip, sk.contains(c) { continue }
-            var fMin = CGFloat.infinity, fMax = -CGFloat.infinity, aMin = CGFloat.infinity, aMax = -CGFloat.infinity
-            for x in [tg.frame.minX, tg.frame.maxX] {
-                for y in [tg.frame.minY, tg.frame.maxY] {
-                    let f = (x - o.x) * d.dx + (y - o.y) * d.dy
-                    let a = (x - o.x) * d.dy - (y - o.y) * d.dx
-                    fMin = min(fMin, f); fMax = max(fMax, f); aMin = min(aMin, a); aMax = max(aMax, a)
-                }
-            }
-            let lat = aMin > 0 ? aMin : (aMax < 0 ? -aMax : 0)   // 0 when the line passes through the target
-            // Ahead means its centre is ahead: a button beside the origin in the same row is not on a line going down.
-            let fc = (c.x - o.x) * d.dx + (c.y - o.y) * d.dy
-            guard fc > 2, fMax > 0, lat <= halfWidth, fMin <= settings.far else { continue }
-            let band = levels.firstIndex(where: { $0.contains(c) }) ?? levels.count
-            row.append((tg, max(0, fMin), lat, band, fMax))
-        }
-        row.sort { ($0.band, $0.f, $0.lat) < ($1.band, $1.f, $1.lat) }
-        row = withGapStops(row, pool: pool, origin: o, dir: d)
-        var out = [(target: Target, at: CGFloat)]()
-        var prevF: CGFloat = 0, prevAt: CGFloat = 0
-        var prevBand = row.first?.band ?? 0
-        // The cost of each step falls along the walk, continuously: the next target costs a full `step`, each one after
-        // `decay` times the one before, plus the empty space crossed over `gain`. Near targets take a deliberate nudge;
-        // twenty rows down a busy list cost about step / (1 - decay) in all; a sparse line is mostly its gaps.
-        for (i, e) in row.enumerated() {
-            let gap = max(0, e.f - prevF) / settings.gain
-            let stepCost = settings.step * pow(settings.decay, CGFloat(i))
-            // Leaving a container (the pane for the window, the window for the menu bar or another window) costs
-            // `leave` steps more for each level climbed, so going on past an edge is a deliberate push.
-            let climb = CGFloat(max(0, e.band - prevBand)) * settings.leave * settings.step
-            let at = max(prevAt, i == 0 ? 0.5 * stepCost + gap + climb : prevAt + stepCost + gap + climb)
-            out.append((e.t, at))
-            prevF = e.f; prevAt = at; prevBand = max(prevBand, e.band)
-        }
-        return out
-    }
-
-    /// A slow move or none: keep a run-ahead highlight (until `settle`, or until the pointer moves into another
-    /// target), else the nearest target within reach, as before.
+    /// With nothing to step from (a first touch with nothing outlined, the linger after a lift, focus off): keep the
+    /// target the last step went to (until the pointer moves into another target), else the nearest target within reach.
     func chooseSlow(_ pool: Pool, _ p: CGPoint, _ t: TimeInterval) {
         mode = "slow"
         let kept = dedupe(pool.targets, at: p)
         let keepFor = settings.always ? max(settings.reach, settings.rest) : settings.reach
         if let a = aimed, !pool.editableAtPointer, kept.contains(where: { sameTarget($0, a) }), distance(p, a.frame) <= keepFor,
-           settings.settle == 0 || t - lastFast < settings.settle,
            !kept.contains(where: { $0.frame.contains(p) && !sameTarget($0, a) }) {
             if !sameTarget(target, a) { set(a) }
             return
@@ -1327,7 +1028,13 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
             }
             return nil
         }
-        if snap.touching { snap.vp = e.location }
+        if snap.touching {
+            snap.vp = e.location
+            // In editable text the thumb's travel still counts toward a step out of it (walk 2).
+            if !RemoteHID.shared.live {
+                snap.travel(CGFloat(e.getDoubleValueField(.mouseEventDeltaX)), CGFloat(e.getDoubleValueField(.mouseEventDeltaY)))
+            }
+        }
         return e
     case .leftMouseDragged, .rightMouseDragged:
         if held != nil { releaseHeld(redirect: false) }
@@ -1335,13 +1042,6 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
         return e
     case .scrollWheel:
         guard snap.active else { return e }
-        // The scroll goes to the pane of the outlined target: mid-walk the pointer may still be elsewhere.
-        if snap.run != nil, let tg = snap.target, !tg.frame.contains(e.location) {   // only mid-walk: else content moving under
-            // a resting pointer would make it chase targets
-            let c = CGPoint(x: tg.frame.midX, y: tg.frame.midY)
-            e.location = c
-            DispatchQueue.main.async { snap.jump(to: tg, "scroll") }
-        }
         DispatchQueue.main.async { snap.scrolled() }
         return e
     default:
