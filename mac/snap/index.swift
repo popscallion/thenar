@@ -19,7 +19,9 @@ func windowsFrontToBack() -> [WinInfo] {
     return list.compactMap { w in
         guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != me,
               let layer = w[kCGWindowLayer as String] as? Int, layer < 1000,
-              (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
+              // Below 0.95: an overlay drawn over other windows, not a window (a dimming app's full-screen veil sits
+              // just behind the front window, and every window under it would read as covered).
+              (w[kCGWindowAlpha as String] as? Double ?? 1) >= 0.95,
               let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { return nil }
         return WinInfo(pid: pid, frame: CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0,
                                                height: b["Height"] ?? 0),

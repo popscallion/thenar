@@ -402,6 +402,10 @@ final class Snap {
     var precision = false
     var fedTotal: CGFloat = 0     // movement received this touch (|dx| + |dy|), for comparing with the receiver's count
     var placed: CGPoint?
+    // Where the pointer is shown while focus places it, for a press: the system's own cursor position (what a press from
+    // the remote carries) still moves with the remote's movement that snap takes for focus, so it drifts from the shown
+    // pointer. Nil where the pointer moves freely (editable text, precision).
+    var shownAt: CGPoint?
     var lastScroll: TimeInterval = 0
     var scrollQuietUntil: TimeInterval = 0
     var mode = "slow"
@@ -551,6 +555,7 @@ final class Snap {
     func layer(_ down: Bool) {
         if settings.log { say("layer \(down ? "down: precision" : "up")") }
         precision = down
+        shownAt = nil
         gridAcc = .zero
         if down {
             set(nil)
@@ -668,6 +673,9 @@ final class Snap {
                 placed = want
             }
             vp = want   // the thumb's movement goes to the steps; focus does not drift off the outlined target
+            shownAt = want
+        } else {
+            shownAt = nil
         }
         // The beam (an arrow from the pointer along its motion) belongs to precision; here a faint outline on the next
         // target shows where the thumb's travel is heading.
@@ -890,17 +898,31 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
         return e
     }
     switch type {
-    case .leftMouseDown, .rightMouseDown:
-        // A press lands where the pointer is. Logged with what was outlined, to see any press that differs from it.
+    case .leftMouseDown, .rightMouseDown, .leftMouseUp, .rightMouseUp, .leftMouseDragged, .rightMouseDragged:
+        // A press lands where the pointer is shown (see shownAt), not where the system's cursor has drifted to.
+        // (Only presses and releases: a drag moves.)
+        if snap.active, type != .leftMouseDragged, type != .rightMouseDragged, let a = snap.shownAt,
+           hypot(a.x - e.location.x, a.y - e.location.y) > 0.5 {
+            if settings.log, type == .leftMouseDown || type == .rightMouseDown {
+                say("press: the system's cursor was at \(Int(e.location.x)),\(Int(e.location.y)); landed at the shown pointer \(Int(a.x)),\(Int(a.y))")
+            }
+            e.location = a
+        }
+        if type == .leftMouseUp || type == .rightMouseUp {
+            if snap.active { DispatchQueue.main.async { snap.clicked() } }
+            return e
+        }
+        if type == .leftMouseDragged || type == .rightMouseDragged {
+            if snap.touching { snap.vp = e.location }
+            return e
+        }
+        // Logged with what was outlined, to see any press that differs from it.
         if snap.active, settings.log {
             let p = e.location, t = snap.target
             DispatchQueue.main.async {
                 say("press at \(Int(p.x)),\(Int(p.y)); outlined " + (t.map { "\($0.role) \"\($0.label.prefix(40))\" \(shownKey($0))" + ($0.frame.insetBy(dx: -1, dy: -1).contains(p) ? "" : " (pointer off it)") } ?? "none"))
             }
         }
-        return e
-    case .leftMouseUp, .rightMouseUp:
-        if snap.active { DispatchQueue.main.async { snap.clicked() } }
         return e
     case .mouseMoved:
         // Focus: the remote's movement moves focus, not the pointer (snap places the pointer itself).
@@ -918,9 +940,6 @@ func onTap(_ type: CGEventType, _ e: CGEvent) -> CGEvent? {
                 snap.travel(CGFloat(e.getDoubleValueField(.mouseEventDeltaX)), CGFloat(e.getDoubleValueField(.mouseEventDeltaY)))
             }
         }
-        return e
-    case .leftMouseDragged, .rightMouseDragged:
-        if snap.touching { snap.vp = e.location }
         return e
     case .scrollWheel:
         guard snap.active else { return e }
