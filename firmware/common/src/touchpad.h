@@ -25,9 +25,9 @@ struct touchpad_output {
 	/* Optional (may be NULL): one line a reading while "trace" is on, saying what became of it. */
 	void (*trace)(const char *line);
 	/* Optional (may be NULL): a touch has ended, for a usage log: how long it lasted, the pixels the pointer was sent,
-	 * the finger-scroll steps, the edge-scroll steps, and whether it was a drag.
+	 * the edge-scroll steps, and whether it was a drag.
 	 */
-	void (*touch_done)(int ms, int px, int scroll, int circle, bool drag);
+	void (*touch_done)(int ms, int px, int circle, bool drag);
 	/* Optional (may be NULL): a touch has started (the finger landed). */
 	void (*touch_start)(void);
 };
@@ -40,21 +40,18 @@ void touchpad_frame(const uint8_t *data, uint16_t len);
 /* A button report from the remote (any thread): presses freeze the pointer. */
 void touchpad_buttons(uint16_t buttons);
 
-/* Tuning, by name. The pointer: "filter" (1 adaptive, slow moves smoothed hard and fast ones barely; 0 a fixed share
- * "smooth" percent of each reading), "fcmin" (filter 1's cut-off when still, tenths of a hertz) and "beta" (its rise
- * with speed, ten-thousandths of a hertz per pad unit a second); "curve" (1: pixels a pad unit rise smoothly from
- * "gmin" to "gmax", in hundredths, between "v0" and "v1" pad units a second; 0: "gain" + "accel" x the frame's step);
- * "lift" (1 freezes the pointer while the touch byte falls, the finger leaving); "deadzone" (pad units the pointer must
- * travel before it moves, after a touch lands or a click); "gate" (2: a touch starts with the remote's own hover flag
- * clear and the touch byte at "floor" or more, or the touch byte at "soft" or more for "streak" readings in a row, flag
- * or not; 1: flag and floor only; 0: the touch byte at "contact" or more); "keep" (how far the touch byte may then fall
- * before the touch ends; from then on, gate 2 ignores the flag). Scrolling: "step" (finger-scroll units a wheel step),
- * "circle" (edge scroll: 1 a touch landing beyond "edge" from the centre that goes round it, judged after "rimsettle"
- * readings, from "turn" milliradians, pointing if it slides inward more than "rimratio" tenths of its travel round or comes
- * "rimbail" in from "edge"; 2 any touch once it has gone "loop" milliradians round the centre; 0 off),
- * "angle" (edge-scroll milliradians a step), "cx" and "cy" (the pad's centre), "invert" (1 reverses both scroll
- * directions). Dragging: "drag" (pad units the finger travels with the centre click held, before it becomes its
- * hold, for the click to become a drag; 0 off). "off" (1 turns the touchpad off). "trace" (1: a line a reading). Returns 0, or -EINVAL.
+/* Tuning, by name. The pointer: "smooth" (in precision, the percent of each reading taken; outside it the pointer
+ * gets each reading as it comes); "deadzone" (in precision, pad units the pointer must travel before it moves, after a
+ * touch lands or a click); "lift" (1 freezes the pointer while the touch byte falls, the finger leaving). A touch starts
+ * with the remote's own hover flag clear and the touch byte at "floor" or more, or the touch byte at "soft" or more for
+ * "streak" readings in a row, flag or not; "keep" is how far the touch byte may then fall before the touch ends (the
+ * flag no longer counts). Edge scrolling: "circle" (1: a touch landing beyond "edge" from the centre that goes round
+ * it, judged after "rimsettle" readings: pointing once it comes "rimbail" in from "edge" or its travel toward or away
+ * from the centre passes "rimratio" tenths of its travel round it, otherwise a scroll from "turn" milliradians round;
+ * 0 off), "angle" (milliradians a step), "cx" and "cy" (the pad's centre), "invert" (1 reverses the direction).
+ * Dragging: "drag" (pad units the finger travels with the centre click held, before it becomes its hold, for the click
+ * to become a drag; 0 off). "rejoin" (ms: a shorter gap in the readings continues the touch). "off" (1 turns the
+ * touchpad off). "trace" (1: a line a reading). Returns 0, or -EINVAL.
  */
 int touchpad_set(const char *name, int value);
 

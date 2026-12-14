@@ -436,9 +436,10 @@ static void pad_trace(const char *line)
 	LOG_INF("tp %lld %s", k_uptime_get(), line);
 }
 
-static void pad_touch_done(int ms, int px, int scroll, int circle, bool drag)
+/* "scroll 0" stays in the line: finger scrolling has gone, and the usage report reads the line's fields by name. */
+static void pad_touch_done(int ms, int px, int circle, bool drag)
 {
-	LOG_INF("USE touch %d ms %d px %d scroll %d circle%s", ms, px, scroll, circle, drag ? " drag" : "");
+	LOG_INF("USE touch %d ms %d px 0 scroll %d circle%s", ms, px, circle, drag ? " drag" : "");
 }
 
 /* For the computer's helper: the thumb is on the pad (it ends at the "USE touch" line). */

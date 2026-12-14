@@ -16,12 +16,14 @@
  * almost always, and a resting finger's position by 0 to 2 units; as the finger lifts, the touch byte falls by 3 to 13
  * a frame while the reported position slides (median 5.5 units a frame in the last kept frames, against 0 mid-touch).
  * So a falling touch byte freezes the pointer (the lift guard). Replayed on the logged touches (touch_sim and the
- * plan's tuning section): the lift guard took the motion during lift-offs from 116 px to 0, and the smooth speed curve
- * took the drift while resting from 157 px to 107; the adaptive filter (filter 1) did no better than a fixed 40 % share
- * and made swipes less even, so the fixed share is the default.
+ * plan's tuning section): the lift guard took the motion during lift-offs from 116 px to 0; an adaptive filter did no
+ * better than a fixed 40 % share and made swipes less even, so the fixed share is the one kept. It and the dead zone
+ * apply only in precision (Play/Pause held): otherwise the computer's snapping steadies the pointer, and the pointer
+ * gets each reading as it comes.
  */
 
 #include <errno.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,91 +39,60 @@
 #define LIFT_MS       40  /* no frame for this long: the finger has lifted */
 #define SETTLE_FRAMES 2   /* the first frames of a touch move while the finger lands */
 #define FREEZE_MS     150 /* after a button comes up */
-#define FRAME_MS      15.0f
 
 #define BUTTONS_FREEZE (REMOTE_CENTRE | REMOTE_UP | REMOTE_RIGHT | REMOTE_DOWN | REMOTE_LEFT)
 
 struct frame {
 	int16_t x, y;
-	uint16_t count;
 	uint8_t contact;
 	int64_t at;
 };
 
 static const struct touchpad_output *out;
 
-/* Tuning (see touchpad.h). */
-static int step = 55;
+/* Tuning (see touchpad.h and the knob table at touchpad_set). */
 static int angle = 350;
-static int edge = 280;        /* circle 1: a touch landing farther out than this may be an edge scroll */
+static int edge = 280;        /* a touch landing farther out than this may be an edge scroll */
 static int cx = -354, cy = -412; /* the centre of the circle L traced round the rim (touch test) */
-static bool invert;
-static bool off;
-static int min_contact = 16;  /* byte 9 of a finger: below this, a finger hovering near the pad, not touching */
-static int circle = 1;        /* edge scroll: 1 a touch landing on the rim and going round it; 2 any touch once it has
-			       * gone "loop" milliradians round the centre; 0 off */
-static int rim_settle = 2;    /* circle 1: readings after landing not judged (a landing slides inward) */
-static int loop = 4712;       /* circle 2: the turn that makes a touch a scroll (4712: three quarters of a circle) */
-static int deadzone = 10;      /* pointer travel, in pad units, that must add up before the pointer moves */
+static int invert;
+static int off;
+static int circle = 1;        /* edge scroll: 1 a touch landing on the rim and going round it; 0 off */
+static int rim_settle = 2;    /* readings after landing not judged (a landing slides inward) */
+static int deadzone = 10;     /* precision: pointer travel, in pad units, that must add up before the pointer moves */
 static int keep_contact = 8;  /* once touching, the touch byte may fall to this before the touch ends */
 static int rejoin = 150;      /* ms: a gap in the readings shorter than this (a radio gap, or a light finger dipping out
 			       * for a moment) continues the same touch, with its scroll-or-point decision kept; one
 			       * touch was measured split into 33 by gaps of under 150 ms */
-static int gate = 2;          /* 2: hover bit clear at "floor", or "soft" held "streak" readings; 1: bit and floor only;
-			       * 0: "contact" alone */
-static int soft_contact = 8;  /* gate 2: a touch byte held this high starts a touch even with the hover bit set */
-static int streak_need = 3;   /* gate 2: for this many readings in a row */
-static int floor_contact = 10; /* gate 1: the lowest touch byte that starts a touch */
-static int filter = 0;        /* 0: a fixed share of each reading ("smooth"); 1: adaptive (1 euro) */
-static int smooth = 40;       /* filter 0: percent of each new reading taken */
-static int fcmin = 20;        /* filter 1: cut-off when still, tenths of a hertz */
-static int beta = 100;        /* filter 1: cut-off rise with speed, ten-thousandths of a hertz per unit a second */
-static int curve = 0;         /* 0: gain + accel x step (accel 0: a plain mouse, macOS accelerates); 1: a smooth rise */
-static int gmin = 35, gmax = 240;  /* curve 1: pixels a pad unit, in hundredths, slow and fast */
-static int v0 = 300, v1 = 4000;    /* curve 1: pad units a second where the gain starts and stops rising */
-static int gain = 100, accel = 0; /* curve 0: pixels a pad unit, in hundredths; and its rise */
+static int soft_contact = 8;  /* a touch byte held this high starts a touch even with the hover bit set */
+static int streak_need = 3;   /* for this many readings in a row */
+static int floor_contact = 10; /* the lowest touch byte that starts a touch with the hover bit clear */
+static int smooth = 40;       /* precision: percent of each new reading taken */
 static int lift = 1;          /* 1: freeze while the touch byte falls (the finger lifting) */
-static int turn = 220;
-static int rim_ratio = 15;    /* circle 1: tenths: inward slide over round travel beyond which a rim touch is pointing */
-static int rim_bail = 100;     /* circle 1: a rim touch coming this far in from "edge" is pointing */        /* edge scroll starts after this much turn round the centre, milliradians */
-static bool trace;
+static int turn = 220;        /* edge scroll starts after this much turn round the centre, milliradians */
+static int rim_ratio = 15;    /* tenths: travel toward or away from the centre over travel round it beyond which a rim
+			       * touch is pointing */
+static int rim_bail = 100;    /* a rim touch coming this far in from "edge" is pointing */
+static int trace;
 
 /* One touch. */
 static bool touching;
 static int64_t last_at;
-static uint16_t last_count;
 static uint8_t last_contact;
 static bool falling;
 static int frames;
 enum mode { POINTING, RIM_UNDECIDED, CIRCLING };
 static enum mode mode;
-static float rim_dx, rim_dy;   /* movement held back while a rim touch is undecided */
-static float owe_dx, owe_dy;   /* held-back movement still to send, a share each reading, not in one jump */
-static float bend_ax, bend_ay; /* the point the last heading was taken from */
-static float bend_hx, bend_hy; /* that heading (a segment of at least BEND_SEG units), 0 until there is one */
-static int rim_bend;          /* how far the heading of the movement has turned, milliradians (a circle turns its
-			       * heading as far as it goes round the centre; a straight swipe near the rim does not) */
-static int bend = 0;          /* percent: a circle's heading must turn at least this share of its turn round the centre, the
-                                * same way (0: not required; a thumb's arc about its joint can bend the other way) */
-static int rim_wait = 0;      /* ms: a rim touch still undecided this long after landing, having moved, is pointing (0: no
-                                * clock: it stays undecided until its own motion decides) */
-static int rim_replay = 0;    /* 1: a rim touch found to be pointing sends the movement held back meanwhile; 0: drops it
-                                * (sent late, it arrived as a jump) */
-#define BEND_SEG 6.0f
 static float rim_tan, rim_rad; /* its travel round the centre and toward or away from it */
 static int rim_angle;         /* its turn, milliradians */
 static int rim_seen;          /* readings judged so far */
-static int loop_angle;        /* circle 2: this touch's turn round the centre, milliradians */
-static float fx, fy;           /* the filtered position */
-static float vx, vy;           /* its filtered speed, units a second */
-static float last_fx, last_fy; /* the filtered position last frame */
+static float fx, fy;           /* the smoothed position (edge scrolling, and the pointer in precision) */
+static float last_fx, last_fy; /* the smoothed position last frame */
 static float raw_x, raw_y;     /* the last raw reading */
 static float good_x, good_y;   /* the last raw reading before the finger began to lift */
 static bool flushed;           /* this touch's smoothing lag has been sent */
 static float moved;            /* pointer travel since the touch began or the pointer last rested */
 static bool pointer_live;      /* travel has passed the dead zone */
 static float rem_x, rem_y;     /* pointer movement below a pixel */
-static float acc_wheel, acc_pan; /* finger-scroll travel not yet a step */
 static int acc_angle;          /* edge-scroll turn not yet a step, in milliradians */
 
 static atomic_t buttons;
@@ -137,7 +108,7 @@ static int16_t press_x, press_y;
 
 /* This touch, for the usage log (touch_done). */
 static int64_t touch_t0;
-static int touch_px, touch_scroll, touch_circle;
+static int touch_px, touch_circle;
 static bool touch_drag;
 
 K_MSGQ_DEFINE(touch_frames, sizeof(struct frame), 16, 4);
@@ -177,39 +148,16 @@ static float absf(float v)
 	return v < 0 ? -v : v;
 }
 
-/* Speed from its two components without a square root: max + min / 2 (within about 12 %). */
-static float speed2(float a, float b)
+/* How far a point is from the pad's centre: the one measure for the landing test and the bail. */
+static float radius(float x, float y)
 {
-	a = absf(a);
-	b = absf(b);
-	return a > b ? a + b / 2 : b + a / 2;
-}
-
-/* The share of a new reading a low-pass filter with this cut-off takes, at this frame interval. */
-static float alpha(float cutoff_hz, float dt_s)
-{
-	float tau = 1.0f / (6.2831853f * cutoff_hz);
-
-	return 1.0f / (1.0f + tau / dt_s);
-}
-
-static float gain_at(float speed)
-{
-	if (curve == 0) {
-		/* The first curve: gain + accel x (the frame's step in units). */
-		return MIN(gain + accel * speed * FRAME_MS / 1000.0f, 400.0f) / 100.0f;
-	}
-	float t = (speed - v0) / (float)MAX(v1 - v0, 1);
-
-	t = CLAMP(t, 0.0f, 1.0f);
-	t = t * t * (3 - 2 * t); /* smoothstep */
-	return (gmin + (gmax - gmin) * t) / 100.0f;
+	return sqrtf((x - cx) * (x - cx) + (y - cy) * (y - cy));
 }
 
 static void touch_report(void)
 {
 	if (out && out->touch_done) {
-		out->touch_done((int)(last_at - touch_t0), touch_px, touch_scroll, touch_circle, touch_drag);
+		out->touch_done((int)(last_at - touch_t0), touch_px, touch_circle, touch_drag);
 	}
 }
 
@@ -228,45 +176,44 @@ static void watch_drag(const struct frame *f)
 	}
 }
 
-static void pointer(float dx, float dy, float speed)
+static void pointer(float dx, float dy)
 {
 	if (!pointer_live) {
-		moved += absf(dx) + absf(dy);
-		if (moved < deadzone) {
-			tracef("dead %d", (int)(moved * 10));
-			return;
+		if (keymap_layer_held()) { /* the dead zone is precision's: snapping steadies the pointer otherwise */
+			moved += absf(dx) + absf(dy);
+			if (moved < deadzone) {
+				tracef("dead %d", (int)(moved * 10));
+				return;
+			}
 		}
 		pointer_live = true;
 	}
-	float g = gain_at(speed);
-	float mx = dx * g + rem_x;
-	float my = -dy * g + rem_y; /* the pad's Y grows upward, the screen's downward */
+	float mx = dx + rem_x;
+	float my = -dy + rem_y; /* the pad's Y grows upward, the screen's downward */
 	int ix = (int)mx, iy = (int)my;
 
 	rem_x = mx - ix;
 	rem_y = my - iy;
-	tracef("move %d %d g%d", ix, iy, (int)(g * 100));
+	tracef("move %d %d", ix, iy);
 	if (ix || iy) {
 		out->move(clamp8(ix), clamp8(iy));
 		touch_px += abs(ix) + abs(iy);
 	}
 }
 
-/* A touch that landed on the rim (the outer band, from "edge" out): hold its movement back until its own motion decides.
- * Pointing as soon as it comes in from the rim ("rimbail") or its travel toward or away from the centre passes "rimratio"
- * tenths of its travel round it; an edge scroll once it has turned "turn" milliradians with at least as much travel round
- * as toward or away. No clock and no heading test by default (2026-12-09: both rejected real scrolls; "rimwait" and
- * "bend" bring them back), and what was held back is dropped when the touch turns out to be pointing ("rimreplay").
+/* A touch that landed on the rim (the outer band, from "edge" out): hold its movement back until its own motion decides,
+ * after "rimsettle" readings. Pointing as soon as it comes "rimbail" in from the rim, or its travel toward or away from
+ * the centre passes "rimratio" tenths of its travel round it; otherwise an edge scroll once it has turned "turn"
+ * milliradians round the centre. One ratio, so no touch is left undecided between two thresholds. What was held back is
+ * dropped when the touch turns out to be pointing (sent late, it arrived as a jump).
  */
 static void rim_decide(float dx, float dy, float x, float y)
 {
 	float ex = x - cx, ey = y - cy;
-	float r = speed2(ex, ey);
+	float r = radius(x, y);
 	float along = (dx * ex + dy * ey) / (r > 1 ? r : 1);   /* toward or away from the centre */
 	float around = (ex * dy - ey * dx) / (r > 1 ? r : 1);  /* round it */
 
-	rim_dx += dx;
-	rim_dy += dy;
 	if (++rim_seen <= rim_settle) {
 		tracef("rim settle");
 		return; /* the landing's own slide, mostly inward, is not a judgement */
@@ -274,71 +221,14 @@ static void rim_decide(float dx, float dy, float x, float y)
 	rim_tan += absf(around);
 	rim_rad += absf(along);
 	rim_angle += (int)(around * 1000 / (r > 1 ? r : 1));
-	/* The heading's turn, from segments of BEND_SEG units (shorter ones are mostly noise): the angle between two
-	 * successive segments, small enough that cross / (|a| |b|) stands for it.
-	 */
-	float sx = x - bend_ax, sy = y - bend_ay, sl = speed2(sx, sy);
-
-	if (sl >= BEND_SEG) {
-		float hl = speed2(bend_hx, bend_hy);
-
-		if (hl > 0) {
-			float c = (bend_hx * sy - bend_hy * sx) / (hl * sl);
-
-			rim_bend += (int)(CLAMP(c, -1.0f, 1.0f) * 1000);
-		}
-		bend_hx = sx;
-		bend_hy = sy;
-		bend_ax = x;
-		bend_ay = y;
-	}
-	bool turning = bend == 0 || ((long)rim_bend * rim_angle > 0 && abs(rim_bend) * 100 >= bend * abs(rim_angle));
-	bool waited = rim_wait > 0 && k_uptime_get() - touch_t0 > rim_wait && rim_tan + rim_rad > 8;
-
-	if (r < edge - rim_bail || (rim_rad * 10 > rim_ratio * rim_tan && rim_tan + rim_rad > 15) ||
-	    (waited && !(abs(rim_angle) >= turn && turning))) {
+	if (r < edge - rim_bail || (rim_rad * 10 > rim_ratio * rim_tan && rim_tan + rim_rad > 15)) {
 		mode = POINTING;
-		tracef("rim: pointer%s", waited ? " (waited)" : "");
-		if (rim_replay) {
-			owe_dx = rim_dx; /* sent over the next readings (see release_owed), so it reads as the move it was */
-			owe_dy = rim_dy;
-		}
-	} else if (abs(rim_angle) >= turn && rim_tan >= rim_rad && turning) {
+		tracef("rim: pointer");
+	} else if (abs(rim_angle) >= turn) {
 		mode = CIRCLING;
-		tracef("rim: circle (bend %d)", rim_bend);
+		tracef("rim: circle");
 	} else {
-		tracef("rim ? t%d r%d a%d b%d", (int)rim_tan, (int)rim_rad, rim_angle, rim_bend);
-	}
-}
-
-static __unused void finger_scroll(float dx, float dy) /* the layer used to scroll; kept for a later gesture */
-{
-	int wheel = 0, pan = 0;
-
-	acc_wheel += dy;
-	acc_pan += dx;
-	while (acc_wheel >= step) {
-		wheel++;
-		acc_wheel -= step;
-	}
-	while (acc_wheel <= -step) {
-		wheel--;
-		acc_wheel += step;
-	}
-	while (acc_pan >= step) {
-		pan++;
-		acc_pan -= step;
-	}
-	while (acc_pan <= -step) {
-		pan--;
-		acc_pan += step;
-	}
-	if (wheel || pan) {
-		tracef("scroll %d %d", wheel, pan);
-		if (!keymap_tab_switching()) {
-			out->scroll(clamp8(invert ? -wheel : wheel), clamp8(invert ? -pan : pan));
-		}
-		touch_scroll += abs(wheel) + abs(pan);
+		tracef("rim ? t%d r%d a%d", (int)rim_tan, (int)rim_rad, rim_angle);
 	}
 }
 
@@ -371,9 +261,10 @@ static void edge_scroll(int lx, int ly, int x, int y)
 	}
 }
 
-/* The smoothing trails the finger; when a touch ends, the part of the move it has not yet passed on would be lost (most
- * of a tiny move: measured, an 8-unit move sent 1 px). Send it, up to the last reading before the finger began to
- * lift, so the lift's own slide stays out. Pointer touches only, once a touch.
+/* In precision the smoothing trails the finger; when a touch ends, the part of the move it has not yet passed on would
+ * be lost (most of a tiny move: measured, an 8-unit move sent 1 px). Send it, up to the last reading before the finger
+ * began to lift, so the lift's own slide stays out. Pointer touches only, once a touch. Outside precision the pointer
+ * had each reading as it came: nothing is owed.
  */
 static void flush_lag(void)
 {
@@ -386,7 +277,7 @@ static void flush_lag(void)
 		last_fy = fy = good_y;
 		return;
 	}
-	if (flushed || mode != POINTING || frames <= SETTLE_FRAMES) {
+	if (flushed || mode != POINTING || frames <= SETTLE_FRAMES || !keymap_layer_held()) {
 		flushed = true;
 		return;
 	}
@@ -395,34 +286,16 @@ static void flush_lag(void)
 
 	if (absf(dx) + absf(dy) >= 0.5f) {
 		tracef("flush %d %d", (int)dx, (int)dy);
-		pointer(dx, dy, 0);
+		pointer(dx, dy);
 	}
 	last_fx = fx = good_x;
 	last_fy = fy = good_y;
 }
 
-/* Held-back movement from an undecided rim touch: a quarter of what is left (at least 2 units) each reading. */
-static void release_owed(float *dx, float *dy)
-{
-	float ax = absf(owe_dx), ay = absf(owe_dy);
-
-	if (ax + ay < 0.5f) {
-		owe_dx = owe_dy = 0;
-		return;
-	}
-	float share = MAX(0.25f, 2.0f / MAX(ax + ay, 2.0f));
-
-	share = MIN(share, 1.0f);
-	*dx += owe_dx * share;
-	*dy += owe_dy * share;
-	owe_dx -= owe_dx * share;
-	owe_dy -= owe_dy * share;
-}
-
 static void handle(const struct frame *f)
 {
 	bool new_touch = !touching;
-	float dt, dx, dy, speed;
+	float dx, dy;
 
 	if (touching && f->at - last_at > LIFT_MS) {
 		/* A gap shorter than `rejoin` (the touch has not ended): the same touch. Its decision, settle frames and
@@ -431,70 +304,44 @@ static void handle(const struct frame *f)
 		tracef("rejoin after %d ms", (int)(f->at - last_at));
 		fx = last_fx = raw_x = good_x = f->x;
 		fy = last_fy = raw_y = good_y = f->y;
-		vx = vy = 0;
 		falling = false;
 		flushed = false;
-		last_count = f->count;
 		last_contact = f->contact;
 		last_at = f->at;
 		k_work_reschedule(&end_work, K_MSEC(rejoin + 5));
 		return;
 	}
 	if (new_touch) {
-		int ex = f->x - cx, ey = f->y - cy;
-
 		touching = true;
 		touch_t0 = f->at;
 		if (out && out->touch_start) {
 			out->touch_start();
 		}
-		touch_px = touch_scroll = touch_circle = 0;
+		touch_px = touch_circle = 0;
 		touch_drag = false;
 		frames = 0;
 		falling = false;
 		flushed = false;
-		acc_wheel = acc_pan = 0; /* the pointer's sub-pixel remainder carries over: tiny moves add up */
-		acc_angle = 0;
+		acc_angle = 0; /* the pointer's sub-pixel remainder carries over: tiny moves add up */
 		moved = 0;
 		pointer_live = false;
-		mode = circle == 1 && ex * ex + ey * ey > edge * edge ? RIM_UNDECIDED : POINTING;
-		rim_dx = rim_dy = rim_tan = rim_rad = 0;
-		owe_dx = owe_dy = 0;
-		bend_ax = f->x;
-		bend_ay = f->y;
-		bend_hx = bend_hy = 0;
-		rim_bend = 0;
-		rim_angle = rim_seen = loop_angle = 0;
+		mode = circle && radius(f->x, f->y) > edge ? RIM_UNDECIDED : POINTING;
+		rim_tan = rim_rad = 0;
+		rim_angle = rim_seen = 0;
 		tracef("land c%u x%d y%d%s", f->contact, f->x, f->y, mode == RIM_UNDECIDED ? " rim" : "");
 		fx = last_fx = raw_x = good_x = f->x;
 		fy = last_fy = raw_y = good_y = f->y;
-		vx = vy = 0;
-		last_count = f->count;
 		last_contact = f->contact;
 		last_at = f->at;
 		return;
 	}
-	/* The remote's own clock: arrival times bunch now and then (two frames in one radio event). */
-	dt = ((uint16_t)(f->count - last_count)) / 2000.0f;
-	if (dt < 0.004f || dt > 0.06f) {
-		dt = FRAME_MS / 1000.0f;
-	}
-	if (filter == 1) {
-		vx += alpha(1.0f, dt) * ((f->x - raw_x) / dt - vx);
-		vy += alpha(1.0f, dt) * ((f->y - raw_y) / dt - vy);
-		float a = alpha(fcmin / 10.0f + beta / 10000.0f * speed2(vx, vy), dt);
+	fx += (f->x - fx) * smooth / 100.0f;
+	fy += (f->y - fy) * smooth / 100.0f;
+	/* The pointer's step: smoothed in precision, the reading as it came otherwise. */
+	bool precise = keymap_layer_held();
 
-		fx += a * (f->x - fx);
-		fy += a * (f->y - fy);
-	} else {
-		fx += (f->x - fx) * smooth / 100.0f;
-		fy += (f->y - fy) * smooth / 100.0f;
-		vx = (fx - last_fx) / dt;
-		vy = (fy - last_fy) / dt;
-	}
-	dx = fx - last_fx;
-	dy = fy - last_fy;
-	speed = speed2(vx, vy);
+	dx = precise ? fx - last_fx : f->x - raw_x;
+	dy = precise ? fy - last_fy : f->y - raw_y;
 	/* The lift guard: a touch byte falling by 3 or more, and still falling, is the finger leaving. */
 	bool was_falling = falling;
 
@@ -520,11 +367,10 @@ static void handle(const struct frame *f)
 	} else if (keymap_dragging() && !falling) {
 		pointer_live = true; /* the drag's travel has passed its own threshold */
 		touch_drag = true;
-		pointer(dx, dy, speed);
+		pointer(dx, dy);
 	} else if ((held_buttons & BUTTONS_FREEZE) || f->at < freeze_until || frames <= SETTLE_FRAMES) {
 		/* a click pressing through the glass, or the finger landing: the dead zone applies again after */
-		if (drag && (held_buttons & BUTTONS_FREEZE) == REMOTE_CENTRE && frames > SETTLE_FRAMES &&
-		    !keymap_layer_held()) {
+		if (drag && (held_buttons & BUTTONS_FREEZE) == REMOTE_CENTRE && frames > SETTLE_FRAMES && !precise) {
 			watch_drag(f);
 		}
 		tracef(frames <= SETTLE_FRAMES ? "settle" : "button");
@@ -532,34 +378,19 @@ static void handle(const struct frame *f)
 		pointer_live = false;
 	} else if (falling) {
 		tracef("lifting"); /* the finger lifting: its reading slides */
-	} else if (keymap_layer_held()) {
-		pointer(dx, dy, speed); /* precision: the layer held, the pointer moves freely (snapping stands aside) */
+	} else if (precise) {
+		pointer(dx, dy); /* precision: the layer held, the pointer moves freely (snapping stands aside) */
 	} else if (mode == RIM_UNDECIDED) {
-		rim_decide(dx, dy, fx, fy);
+		rim_decide(fx - last_fx, fy - last_fy, fx, fy);
 	} else if (mode == CIRCLING) {
 		edge_scroll((int)last_fx, (int)last_fy, (int)fx, (int)fy);
 	} else {
-		release_owed(&dx, &dy);
-		pointer(dx, dy, speed);
-		if (circle == 2) {
-			/* Any touch that keeps going round the centre becomes a scroll: pointing almost never loops that far. */
-			float ex = fx - cx, ey = fy - cy;
-			float r = speed2(ex, ey);
-
-			if (r > 100) {
-				loop_angle += (int)((ex * dy - ey * dx) * 1000 / (r * r));
-			}
-			if (abs(loop_angle) >= loop) {
-				mode = CIRCLING;
-				tracef("loop: circle");
-			}
-		}
+		pointer(dx, dy);
 	}
 	last_fx = fx;
 	last_fy = fy;
 	raw_x = f->x;
 	raw_y = f->y;
-	last_count = f->count;
 	last_contact = f->contact;
 	last_at = f->at;
 	k_work_reschedule(&end_work, K_MSEC(rejoin + 5));
@@ -606,9 +437,10 @@ void touchpad_frame(const uint8_t *data, uint16_t len)
 	if (data[7] == 0 && data[8] == 0) {
 		return; /* the empty frame a click shows: not a lift */
 	}
-	/* A touch starts at min_contact (below it, a finger hovering a few millimetres away: size and pressure stay high,
-	 * byte 9 drops) and then lasts until the byte falls below keep_contact, so a light touch dipping under the hover
-	 * level mid-move is not taken as a lift and a fresh landing (which costs the settle frames and the dead zone).
+	/* A touch starts with the remote's hover flag clear and the touch byte at "floor", or the touch byte at "soft" for
+	 * "streak" readings in a row, flag or not (below that, a finger hovering a few millimetres away: size and pressure
+	 * stay high, byte 9 drops); it then lasts until the byte falls below keep_contact, so a light touch dipping under
+	 * the hover level mid-move is not taken as a lift and a fresh landing (which costs the settle frames).
 	 */
 	static bool tracking;
 	static int64_t last_seen;
@@ -628,14 +460,10 @@ void touchpad_frame(const uint8_t *data, uint16_t len)
 		/* Once touching, the touch byte alone decides: the remote's hover flag stays set on a light moving finger
 		 * (measured: half a second of a steady move at touch byte 8 to 11 with the flag set, all dropped).
 		 */
-		touch = data[9] >= keep_contact && (gate == 2 || !(gate == 1 && hover_bit));
-	} else if (gate == 2) {
+		touch = data[9] >= keep_contact;
+	} else {
 		streak = data[9] >= soft_contact ? streak + 1 : 0;
 		touch = (!hover_bit && data[9] >= floor_contact) || streak >= streak_need;
-	} else if (gate == 1) {
-		touch = !hover_bit && data[9] >= floor_contact;
-	} else {
-		touch = data[9] >= min_contact;
 	}
 	if (!touch) {
 		if (trace && out && out->trace) {
@@ -651,7 +479,6 @@ void touchpad_frame(const uint8_t *data, uint16_t len)
 	streak = 0;
 	f.x = s12(data[4] | (data[5] & 0x0F) << 8);
 	f.y = s12(data[5] >> 4 | data[6] << 4);
-	f.count = data[1] | data[2] << 8;
 	f.contact = data[9];
 	f.at = now;
 	if (k_msgq_put(&touch_frames, &f, K_NO_WAIT) == 0) {
@@ -668,37 +495,23 @@ void touchpad_buttons(uint16_t now)
 	}
 }
 
+/* Every setting, in the order "touch" lists them; "trace" stays last (the computer's helper reads the line's end). */
+static const struct {
+	const char *name;
+	int *value;
+	int min, max;
+} knobs[] = {
+	{"smooth", &smooth, 10, 100}, {"deadzone", &deadzone, 0, 100}, {"lift", &lift, 0, 1},
+	{"floor", &floor_contact, 0, 255}, {"soft", &soft_contact, 0, 255}, {"streak", &streak_need, 1, 20},
+	{"keep", &keep_contact, 0, 255}, {"circle", &circle, 0, 1}, {"edge", &edge, 0, 2000},
+	{"rimsettle", &rim_settle, 0, 20}, {"rimratio", &rim_ratio, 5, 100}, {"rimbail", &rim_bail, 0, 400},
+	{"turn", &turn, 0, 6283}, {"angle", &angle, 50, 3000}, {"cx", &cx, -2048, 2047}, {"cy", &cy, -2048, 2047},
+	{"invert", &invert, 0, 1}, {"drag", &drag, 0, 500}, {"rejoin", &rejoin, 41, 1000}, {"off", &off, 0, 1},
+	{"trace", &trace, 0, 1},
+};
+
 int touchpad_set(const char *name, int value)
 {
-	static const struct {
-		const char *name;
-		int *value;
-		int min, max;
-	} knobs[] = {
-		{"step", &step, 5, 500}, {"angle", &angle, 50, 3000}, {"edge", &edge, 0, 2000},
-		{"cx", &cx, -2048, 2047}, {"cy", &cy, -2048, 2047}, {"contact", &min_contact, 0, 255},
-		{"deadzone", &deadzone, 0, 100}, {"filter", &filter, 0, 1}, {"smooth", &smooth, 10, 100},
-		{"fcmin", &fcmin, 1, 300}, {"beta", &beta, 0, 2000}, {"curve", &curve, 0, 1},
-		{"gmin", &gmin, 5, 1000}, {"gmax", &gmax, 5, 2000}, {"v0", &v0, 0, 10000}, {"v1", &v1, 1, 20000},
-		{"gain", &gain, 10, 1000}, {"accel", &accel, 0, 50}, {"lift", &lift, 0, 1},
-		{"keep", &keep_contact, 0, 255}, {"turn", &turn, 0, 6283}, {"gate", &gate, 0, 2},
-		{"soft", &soft_contact, 0, 255}, {"streak", &streak_need, 1, 20}, {"circle", &circle, 0, 2},
-		{"rimsettle", &rim_settle, 0, 20}, {"rimratio", &rim_ratio, 5, 100}, {"rimbail", &rim_bail, 0, 400}, {"loop", &loop, 500, 12566}, {"drag", &drag, 0, 500}, {"rejoin", &rejoin, 41, 1000}, {"bend", &bend, 0, 150}, {"rimwait", &rim_wait, 0, 5000}, {"rimreplay", &rim_replay, 0, 1},
-		{"floor", &floor_contact, 0, 255},
-	};
-
-	if (strcmp(name, "invert") == 0) {
-		invert = value != 0;
-		return 0;
-	}
-	if (strcmp(name, "off") == 0) {
-		off = value != 0;
-		return 0;
-	}
-	if (strcmp(name, "trace") == 0) {
-		trace = value != 0;
-		return 0;
-	}
 	for (size_t i = 0; i < ARRAY_SIZE(knobs); i++) {
 		if (strcmp(name, knobs[i].name) == 0 && value >= knobs[i].min && value <= knobs[i].max) {
 			*knobs[i].value = value;
@@ -710,10 +523,10 @@ int touchpad_set(const char *name, int value)
 
 void touchpad_describe(char *buf, int len)
 {
-	snprintf(buf, len, "filter %d fcmin %d beta %d smooth %d curve %d gmin %d gmax %d v0 %d v1 %d gain %d accel %d "
-		 "lift %d deadzone %d gate %d floor %d soft %d streak %d contact %d keep %d step %d circle %d edge %d "
-		 "rimsettle %d rimratio %d rimbail %d turn %d loop %d angle %d cx %d cy %d invert %d drag %d rejoin %d bend %d rimwait %d rimreplay %d off %d trace %d", filter, fcmin, beta,
-		 smooth, curve, gmin, gmax, v0, v1, gain, accel, lift, deadzone, gate, floor_contact, soft_contact,
-		 streak_need, min_contact, keep_contact, step, circle, edge, rim_settle, rim_ratio, rim_bail, turn, loop, angle, cx, cy, invert,
-		 drag, rejoin, bend, rim_wait, rim_replay, off, trace);
+	int n = 0;
+
+	buf[0] = '\0';
+	for (size_t i = 0; i < ARRAY_SIZE(knobs) && n < len; i++) {
+		n += snprintf(buf + n, len - n, "%s%s %d", i ? " " : "", knobs[i].name, *knobs[i].value);
+	}
 }
