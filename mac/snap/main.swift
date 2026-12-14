@@ -608,7 +608,8 @@ final class Snap {
     /// with `gridleak`, and a total that reaches the cost of the next target that way steps focus there. Along a row the
     /// next target is the nearest one ahead that shares the row (its extent across overlaps the row's), across rows the
     /// nearest that shares the column; a staggered layout falls back to the nearest ahead. A long empty stretch is a stop
-    /// of its own (a pane). Costs: `step`, plus the gap over `gain`. Leaving a pane or a window costs nothing extra.
+    /// of its own (a pane). Costs: `step`, plus the distance moved (along the row and off it) over `gain`. Leaving a pane
+    /// or a window costs nothing extra.
     ///
     /// In editable text the pointer moves freely (slow moves place the caret) and nothing is outlined, but the thumb's
     /// travel still adds up, draining in `textleak` instead, so only a quick deliberate move steps out: from a stand-in
@@ -747,14 +748,16 @@ final class Snap {
                 let m = (curAlong.hi + e) / 2
                 let pt = horizontal ? CGPoint(x: d.dx > 0 ? m : -m, y: anchor.y) : CGPoint(x: anchor.x, y: d.dy > 0 ? m : -m)
                 let blocked = pool.targets.contains { ($0.kind == .control || $0.kind == .row) && $0.frame.contains(pt) }
-                if !blocked, let win = pool.windows.first(where: { $0.frame.contains(pt) }) {
+                if !blocked, let win = pool.windows.first(where: { $0.frame.contains(pt) }), win.layer == 0 {
+                    // Costed like any step, by the distance it moves (half the stretch): a long stretch is a long move.
                     return (Target(frame: reportedPane(pool, at: pt, in: win) ?? CGRect(x: pt.x - 1, y: pt.y - 1, width: 2, height: 2),
-                                   role: "pane", label: "", kind: .pane, at: pt), step)
+                                   role: "pane", label: "", kind: .pane, at: pt), step + (m - curAlong.hi) / gain)
                 }
             }
         }
         guard let b = best else { return nil }
-        return (b.t, step + b.gap / gain)
+        // The distance off the row counts like the distance along it: a target far above or below the row is far.
+        return (b.t, step + (b.gap + b.off) / gain)
     }
 
 
@@ -763,7 +766,9 @@ final class Snap {
     /// a document, a place to put the pointer before scrolling). Never called over editable text (chooseGrid).
     func chooseNearest(_ pool: Pool, _ p: CGPoint) {
         mode = "slow"
-        let kept = dedupe(pool.targets, at: p)
+        // Editable text is reached by walking onto it, never chosen as nearest: a pointer just leaving a field was put back
+        // into it, which turned the text mode off and on every frame.
+        let kept = dedupe(pool.targets, at: p).filter { !editableRoles.contains($0.role) }
         if let inside = kept.filter({ $0.frame.contains(p) }).min(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
             set(inside)
             return
