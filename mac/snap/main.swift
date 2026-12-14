@@ -663,9 +663,10 @@ final class Snap {
                 }
                 set(next)
                 if settings.log { say("grid: \(next.role) \"\(next.label.prefix(60))\" \(shownKey(next))") }
-                // The quick move that left the text is spent on that one step: what is left of it would go on stepping
-                // under the slower drain outside the text (one flick ran out of the prompt box to the side panel).
-                if leftText { gridAcc = .zero; return [] }
+                // The move that leaves the text, or steps onto a field, is spent on that one step: what is left of it
+                // would go on stepping (one flick ran out of the prompt box to the side panel; others ran on through the
+                // prompt box before the pointer was seen in it).
+                if leftText || editableRoles.contains(next.role) { gridAcc = .zero; return [] }
                 stepped = true
                 break
             }
