@@ -581,11 +581,3 @@ bool keymap_pocket_locked(void)
 {
 	return pocket;
 }
-
-void keymap_restore_pocket(bool on)
-{
-	pocket = on;
-	if (on) {
-		k_work_reschedule(&pocket_work, K_MSEC(POCKET_MS));
-	}
-}

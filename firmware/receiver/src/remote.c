@@ -67,9 +67,7 @@ static int settings_set(const char *name, size_t len, settings_read_cb read_cb, 
 	if (len != sizeof(value) || read_cb(cb_arg, &value, sizeof(value)) != sizeof(value)) {
 		return -EINVAL;
 	}
-	if (strcmp(name, "pocket") == 0) {
-		keymap_restore_pocket(value != 0);
-	} else if (strcmp(name, "key") == 0 && (value == KEY_F18 || value == KEY_RIGHT_ALT)) {
+	if (strcmp(name, "key") == 0 && (value == KEY_F18 || value == KEY_RIGHT_ALT)) {
 		dictation_key = value;
 	}
 	return 0;
@@ -393,9 +391,6 @@ static void map_note(const char *text)
 
 static void map_pocket_changed(bool on)
 {
-	uint8_t value = on;
-
-	settings_save_one("syndactyl/pocket", &value, sizeof(value));
 	LOG_INF("pocket lock %s", on ? "on" : "off");
 }
 
