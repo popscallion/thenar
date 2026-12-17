@@ -5,7 +5,8 @@
 // lifts), a target is outlined and the pointer is placed on it; a press lands where the pointer is, never anywhere else.
 //
 // Inputs: distributed notifications "org.syndactyl.pad" with object "down" (the thumb landed), "up" (it lifted),
-// "layer-down" and "layer-up" (Play/Pause held: precision), posted by the receiver's helper; and the receiver's own
+// "layer-down" and "layer-up" (Play/Pause held: precision), "locked-down" and "locked-up" (a touch under the pocket
+// lock: a note, never a touch), posted by the receiver's helper; and the receiver's own
 // movement, read as a HID device (hid.swift). Needs Accessibility permission (reading what is on screen, and the event
 // tap that takes the remote's movement), and Input Monitoring for the raw movement.
 //
@@ -268,6 +269,15 @@ final class Overlay {
         view.trail = newTrail
         view.needsDisplay = true
     }
+
+    /// The pocket lock's note beside the pointer (global top-left), or none. Apart from `set`, which every frame calls.
+    func locked(at p: CGPoint?) {
+        let union = NSScreen.screens.reduce(NSRect.null) { $0.union($1.frame) }
+        if panel.frame != union { panel.setFrame(union, display: false) }
+        if !panel.isVisible { panel.orderFrontRegardless() }
+        view.note = p.map { local(CGRect(origin: $0, size: .zero)).origin }
+        view.needsDisplay = true
+    }
 }
 
 final class OverlayView: NSView {
@@ -275,8 +285,22 @@ final class OverlayView: NSView {
     var line: (CGPoint, CGPoint)?     // the beam: from the pointer along the motion
     var lineAlpha: CGFloat = 0
     var trail = [(CGRect, CGFloat)]()   // the next target along the walk, stronger as its total nears its cost
+    var note: CGPoint?                  // the pointer, while a touch under the pocket lock says why nothing answers
 
     override func draw(_ dirtyRect: NSRect) {
+        if let p = note {   // "remote locked", in a dark pill below and right of the pointer arrow
+            let text = NSAttributedString(string: "remote locked", attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.white])
+            let size = text.size()
+            let box = CGRect(x: p.x + 14, y: p.y - 26 - size.height, width: size.width + 16, height: size.height + 8)
+            NSColor.black.withAlphaComponent(0.75).setFill()
+            NSBezierPath(roundedRect: box, xRadius: box.height / 2, yRadius: box.height / 2).fill()
+            outlineColor.setStroke()
+            let rim = NSBezierPath(roundedRect: box, xRadius: box.height / 2, yRadius: box.height / 2)
+            rim.lineWidth = 1.5
+            rim.stroke()
+            text.draw(at: CGPoint(x: box.minX + 8, y: box.minY + 4))
+        }
         if let (r, a) = outline {
             // Two-tone, never the system accent colour (selected menu items and buttons are drawn in it): a dark halo
             // under a bright stroke reads on light, dark and accent-coloured backgrounds alike. 1.5 points outside.
@@ -423,6 +447,18 @@ final class Snap {
     }
 
     func padUp() { lift() }
+
+    /// A touch under the receiver's pocket lock: it moves nothing and is not a touch here; a note at the pointer says
+    /// why nothing answers, kept while the thumb is down and for `linger` after.
+    var lockedTouch = false
+    func lockedPad(_ down: Bool) {
+        if settings.log { say("pad \(down ? "down" : "up"): pocket lock on") }
+        lockedTouch = down
+        if down { overlay.locked(at: pointer()); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + linger) { [self] in
+            if !lockedTouch { overlay.locked(at: nil) }
+        }
+    }
 
     /// The lift: the outlined target stays for `linger`, unchanged (frame chooses nothing while the thumb is off).
     func lift() {
@@ -893,6 +929,8 @@ DistributedNotificationCenter.default().addObserver(forName: Notification.Name("
     switch n.object as? String {
     case "down": snap.padDown()
     case "up": snap.padUp()
+    case "locked-down": snap.lockedPad(true)
+    case "locked-up": snap.lockedPad(false)
     case "layer-down": snap.layer(true)
     case "layer-up": snap.layer(false)
     default: break

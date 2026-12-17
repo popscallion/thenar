@@ -419,16 +419,30 @@ static void pad_trace(const char *line)
 	LOG_INF("tp %lld %s", k_uptime_get(), line);
 }
 
+/* A touch begun under the pocket lock: nothing of it reaches the computer as input, and it is not counted as use. The
+ * helper is told it was locked, so the screen can say why nothing answers.
+ */
+static bool touch_locked;
+
 /* "scroll 0" stays in the line: finger scrolling has gone, and the usage report reads the line's fields by name. */
 static void pad_touch_done(int ms, int px, int circle, bool drag)
 {
+	if (touch_locked) {
+		LOG_INF("pad up locked");
+		return;
+	}
 	LOG_INF("USE touch %d ms %d px 0 scroll %d circle%s", ms, px, circle, drag ? " drag" : "");
 }
 
-/* For the computer's helper: the thumb is on the pad (it ends at the "USE touch" line). */
+/* For the computer's helper: the thumb is on the pad (it ends at the "USE touch" line, or "pad up locked"). */
 static void pad_touch_start(void)
 {
-	LOG_INF("pad down");
+	touch_locked = keymap_pocket_locked();
+	if (touch_locked) {
+		LOG_INF("pad down locked");
+	} else {
+		LOG_INF("pad down");
+	}
 }
 
 static const struct touchpad_output pad_output = {

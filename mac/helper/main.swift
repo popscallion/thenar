@@ -129,8 +129,13 @@ enum Sense {
         if line.hasPrefix("SYN ") { return }
         LineFile.sense.add(line)
         // The thumb on the remote's touchpad, for syndactyl-snap (mac/snap): "pad down" when it lands, the usage
-        // line "USE touch ..." when it lifts.
-        if line.contains("remote: pad down") {
+        // line "USE touch ..." when it lifts; under the pocket lock "pad down locked" and "pad up locked", which snap
+        // answers with a note, never a touch.
+        if line.contains("remote: pad down locked") {
+            padNotify("locked-down")
+        } else if line.contains("remote: pad up locked") {
+            padNotify("locked-up")
+        } else if line.contains("remote: pad down") {
             padNotify("down")
         } else if line.contains("remote: USE touch ") {
             padNotify("up")
