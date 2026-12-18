@@ -27,8 +27,9 @@ each touch the board reports, and from the receiver's own movement, read as a HI
   target stays for a second, unchanged.
 - Editable text: the pointer moves freely there (slow moves place the caret) and nothing is outlined. The travel still
   adds up, draining in `textleak` ms, so only a quick deliberate move steps out, past the field's own buttons.
-- The receiver's pocket lock: a touch begun under it outlines nothing and moves nothing; "remote locked" shows beside
-  the pointer while the thumb is down and for a second after.
+- The receiver's pocket lock: a touch begun under it outlines nothing and moves nothing; a small frosted "Remote
+  locked" pill, with a lock symbol, shows beside the pointer while the thumb is down and for a second after (its own
+  window, in the system's HUD material, fading in and out; VoiceOver announces it).
 - Precision: with Play/Pause held the touchpad moves the pointer freely, nothing is outlined, and a beam shows where the
   pointer is heading. The receiver announces the layer; the helper passes it on.
 - A faint outline on the next target along the leading axis, stronger as its total nears the cost.

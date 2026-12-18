@@ -269,14 +269,99 @@ final class Overlay {
         view.trail = newTrail
         view.needsDisplay = true
     }
+}
 
-    /// The pocket lock's note beside the pointer (global top-left), or none. Apart from `set`, which every frame calls.
-    func locked(at p: CGPoint?) {
-        let union = NSScreen.screens.reduce(NSRect.null) { $0.union($1.frame) }
-        if panel.frame != union { panel.setFrame(union, display: false) }
-        if !panel.isVisible { panel.orderFrontRegardless() }
-        view.note = p.map { local(CGRect(origin: $0, size: .zero)).origin }
-        view.needsDisplay = true
+/// The pocket lock's note: a small frosted pill below and right of the pointer, "Remote locked" behind a lock symbol,
+/// in macOS's own HUD material, label color and type (dark mode and Increase Contrast follow). A window of its own, so
+/// the outline's drawing never touches it; it takes no clicks and never becomes the active window. It fades in (0.2 s)
+/// and out (0.4 s), half as long with Reduce Motion on, and VoiceOver hears it when it appears.
+final class LockNote {
+    static let height: CGFloat = 34, padding: CGFloat = 14, radius: CGFloat = 10
+    static let offset = CGSize(width: 16, height: 24)   // from the pointer's tip: clear of the arrow
+    private let panel: NSPanel
+    private var shown = false
+    private var generation = 0   // each show or hide moves it on; a finished fade acts only if it is still current
+
+    init() {
+        let icon = NSImageView(image: NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil) ?? NSImage())
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+        icon.contentTintColor = .secondaryLabelColor
+        let label = NSTextField(labelWithString: "Remote locked")
+        label.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        label.textColor = .labelColor
+        let row = NSStackView(views: [icon, label])
+        row.orientation = .horizontal
+        row.spacing = 6
+        row.translatesAutoresizingMaskIntoConstraints = false
+        let size = NSSize(width: ceil(row.fittingSize.width) + 2 * LockNote.padding, height: LockNote.height)
+
+        panel = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
+                        backing: .buffered, defer: true)
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.overlayWindow)))
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+
+        let root = NSView(frame: NSRect(origin: .zero, size: size))
+        root.wantsLayer = true
+        root.layer?.cornerRadius = LockNote.radius
+        root.layer?.masksToBounds = true
+        let frost = NSVisualEffectView(frame: root.bounds)
+        frost.material = .hudWindow
+        frost.blendingMode = .behindWindow
+        frost.state = .active
+        frost.autoresizingMask = [.width, .height]
+        root.addSubview(frost)
+        root.addSubview(row)
+        NSLayoutConstraint.activate([row.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+                                     row.centerYAnchor.constraint(equalTo: root.centerYAnchor)])
+        panel.contentView = root
+    }
+
+    private func fade(_ seconds: Double, to alpha: CGFloat, done: (() -> Void)? = nil) {
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = reduce ? seconds / 2 : seconds
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            panel.animator().alphaValue = alpha
+        }, completionHandler: done)
+    }
+
+    /// Shows it beside the pointer `p` (global top-left), kept on the pointer's screen.
+    func show(at p: CGPoint) {
+        generation += 1
+        let primaryH = NSScreen.screens.first?.frame.height ?? 0
+        let tip = NSPoint(x: p.x, y: primaryH - p.y)
+        let size = panel.frame.size
+        var origin = NSPoint(x: tip.x + LockNote.offset.width, y: tip.y - LockNote.offset.height - size.height)
+        if let f = NSScreen.screens.first(where: { NSMouseInRect(tip, $0.frame, false) })?.visibleFrame {
+            if origin.x + size.width > f.maxX - 8 { origin.x = tip.x - LockNote.offset.width - size.width }   // to its left
+            if origin.y < f.minY + 8 { origin.y = tip.y + LockNote.offset.height }   // above it
+        }
+        panel.setFrameOrigin(origin)
+        if !shown {
+            shown = true
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+            NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                 userInfo: [.announcement: "Remote locked",
+                                            .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        }
+        fade(0.2, to: 1)
+    }
+
+    func hide() {
+        guard shown else { return }
+        generation += 1
+        let g = generation
+        fade(0.4, to: 0) { [weak self] in
+            guard let self, self.generation == g else { return }
+            self.panel.orderOut(nil)
+            self.shown = false
+        }
     }
 }
 
@@ -285,22 +370,8 @@ final class OverlayView: NSView {
     var line: (CGPoint, CGPoint)?     // the beam: from the pointer along the motion
     var lineAlpha: CGFloat = 0
     var trail = [(CGRect, CGFloat)]()   // the next target along the walk, stronger as its total nears its cost
-    var note: CGPoint?                  // the pointer, while a touch under the pocket lock says why nothing answers
 
     override func draw(_ dirtyRect: NSRect) {
-        if let p = note {   // "remote locked", in a dark pill below and right of the pointer arrow
-            let text = NSAttributedString(string: "remote locked", attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.white])
-            let size = text.size()
-            let box = CGRect(x: p.x + 14, y: p.y - 26 - size.height, width: size.width + 16, height: size.height + 8)
-            NSColor.black.withAlphaComponent(0.75).setFill()
-            NSBezierPath(roundedRect: box, xRadius: box.height / 2, yRadius: box.height / 2).fill()
-            outlineColor.setStroke()
-            let rim = NSBezierPath(roundedRect: box, xRadius: box.height / 2, yRadius: box.height / 2)
-            rim.lineWidth = 1.5
-            rim.stroke()
-            text.draw(at: CGPoint(x: box.minX + 8, y: box.minY + 4))
-        }
         if let (r, a) = outline {
             // Two-tone, never the system accent color (selected menu items and buttons are drawn in it): a dark halo
             // under a bright stroke reads on light, dark and accent-colored backgrounds alike. 1.5 points outside.
@@ -349,6 +420,7 @@ final class OverlayView: NSView {
 
 final class Snap {
     let overlay = Overlay()
+    let lockNote = LockNote()
     var touching = false
     var activeUntil = Date.distantPast
     var target: Target?
@@ -454,9 +526,9 @@ final class Snap {
     func lockedPad(_ down: Bool) {
         if settings.log { say("pad \(down ? "down" : "up"): pocket lock on") }
         lockedTouch = down
-        if down { overlay.locked(at: pointer()); return }
+        if down { lockNote.show(at: pointer()); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + linger) { [self] in
-            if !lockedTouch { overlay.locked(at: nil) }
+            if !lockedTouch { lockNote.hide() }
         }
     }
 
