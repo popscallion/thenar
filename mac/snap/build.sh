@@ -10,7 +10,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 app="$here/thenar-snap.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
-swiftc -O -o "$app/Contents/MacOS/thenar-snap" "$here/main.swift" "$here/inventory.swift" "$here/index.swift" "$here/ocr.swift" "$here/hid.swift"
+swiftc -O -o "$app/Contents/MacOS/thenar-snap" "$here/main.swift" "$here/inventory.swift" "$here/index.swift" "$here/ocr.swift" "$here/hid.swift" "$here/Tokens.swift"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

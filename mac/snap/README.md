@@ -8,6 +8,8 @@ each touch the board reports, and from the receiver's own movement, read as a HI
 
 - `build.sh`: builds `thenar-snap.app` here (signed ad hoc unless `SIGN_IDENTITY` names an identity; with an ad-hoc
   signature macOS asks for Accessibility permission again after each rebuild).
+- `Tokens.swift`: the house style's sizes, type and motion (a copy of a generated file from stroma, a sibling project;
+  its first line says which version). Replace it with a newer copy rather than editing it.
 - `install.sh`: copies it to `~/Library/Application Support/thenar/` and starts it at login; `install.sh remove`
   stops it. The first start asks for Accessibility permission (System Settings, Privacy & Security, Accessibility;
   on macOS 27 the list is called "Device Control and Data Access"). A rebuild signed ad hoc needs it granted again:

@@ -273,10 +273,11 @@ final class Overlay {
 
 /// The pocket lock's note: a small frosted pill below and right of the pointer, "Remote locked" behind a lock symbol,
 /// in macOS's own HUD material, label color and type (dark mode and Increase Contrast follow). A window of its own, so
-/// the outline's drawing never touches it; it takes no clicks and never becomes the active window. It fades in (0.2 s)
-/// and out (0.4 s), half as long with Reduce Motion on, and VoiceOver hears it when it appears.
+/// the outline's drawing never touches it; it takes no clicks and never becomes the active window. Its height, corners,
+/// type and fades come from the house style (Tokens.swift), shorter with Reduce Motion on, and VoiceOver hears it when
+/// it appears.
 final class LockNote {
-    static let height: CGFloat = 34, padding: CGFloat = 14, radius: CGFloat = 10
+    static let padding: CGFloat = 14   // its own, not the style's 16: a short text in a pill that follows the pointer
     static let offset = CGSize(width: 16, height: 24)   // from the pointer's tip: clear of the arrow
     private let panel: NSPanel
     private var shown = false
@@ -287,13 +288,13 @@ final class LockNote {
         icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
         icon.contentTintColor = .secondaryLabelColor
         let label = NSTextField(labelWithString: "Remote locked")
-        label.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        label.font = NSFont.systemFont(ofSize: Tokens.typeSize, weight: Tokens.typeWeight)
         label.textColor = .labelColor
         let row = NSStackView(views: [icon, label])
         row.orientation = .horizontal
         row.spacing = 6
         row.translatesAutoresizingMaskIntoConstraints = false
-        let size = NSSize(width: ceil(row.fittingSize.width) + 2 * LockNote.padding, height: LockNote.height)
+        let size = NSSize(width: ceil(row.fittingSize.width) + 2 * LockNote.padding, height: Tokens.sizeBannerHeight)
 
         panel = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: true)
@@ -307,7 +308,7 @@ final class LockNote {
 
         let root = NSView(frame: NSRect(origin: .zero, size: size))
         root.wantsLayer = true
-        root.layer?.cornerRadius = LockNote.radius
+        root.layer?.cornerRadius = Tokens.sizeCornerRadius
         root.layer?.masksToBounds = true
         let frost = NSVisualEffectView(frame: root.bounds)
         frost.material = .hudWindow
@@ -324,7 +325,7 @@ final class LockNote {
     private func fade(_ seconds: Double, to alpha: CGFloat, done: (() -> Void)? = nil) {
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = reduce ? seconds / 2 : seconds
+            ctx.duration = reduce ? seconds * Tokens.motionReduceMotionFactor : seconds
             ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             panel.animator().alphaValue = alpha
         }, completionHandler: done)
@@ -350,14 +351,14 @@ final class LockNote {
                                  userInfo: [.announcement: "Remote locked",
                                             .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         }
-        fade(0.2, to: 1)
+        fade(Tokens.motionFadeIn, to: 1)
     }
 
     func hide() {
         guard shown else { return }
         generation += 1
         let g = generation
-        fade(0.4, to: 0) { [weak self] in
+        fade(Tokens.motionFadeOut, to: 0) { [weak self] in
             guard let self, self.generation == g else { return }
             self.panel.orderOut(nil)
             self.shown = false
