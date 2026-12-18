@@ -1,6 +1,7 @@
 /*
  * Copyright (c) 2026 The thenar authors
- * SPDX-License-Identifier: MIT-0
+ * Copyright (c) 2023 Nordic Semiconductor ASA
+ * SPDX-License-Identifier: Apache-2.0
  *
  * The USB device shared by every thenar app: descriptors, one full-speed configuration, every class instance the
  * build enables.

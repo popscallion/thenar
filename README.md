@@ -22,5 +22,6 @@ Built for one person's needs. It works for them on one Mac, and it is not a prod
 
 ## License
 
-MIT-0 (`LICENSE`), except the Zephyr patches, which are Apache-2.0 like Zephyr (`firmware/patches/zephyr/LICENSE`).
+MIT-0 (`LICENSE`), except two parts that come from Zephyr and stay Apache-2.0 like Zephyr: the Zephyr patches, and
+`firmware/common/src/usb_device.c`, adapted from a Zephyr sample (license text: `firmware/patches/zephyr/LICENSE`).
 libopus, which the firmware builds against, is not in this repository; it is BSD-3-Clause.
