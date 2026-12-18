@@ -1,16 +1,16 @@
-# Copyright (c) 2026 The syndactyl authors
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 The thenar authors
+# SPDX-License-Identifier: MIT-0
 
 cmake_minimum_required(VERSION 3.20.0)
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
-project(syndactyl_receiver)
+project(thenar_receiver)
 
 set(COMMON ${CMAKE_CURRENT_SOURCE_DIR}/../common/src)
 target_sources(app PRIVATE src/main.c src/audio_out.c src/hid_out.c src/remote.c src/mic_in.c
 	${COMMON}/usb_device.c ${COMMON}/uf2_bootloader.c ${COMMON}/clip_key.c ${COMMON}/siri_remote.c ${COMMON}/keymap.c
 	${COMMON}/touchpad.c)
 target_include_directories(app PRIVATE ${COMMON})
-target_compile_definitions(app PRIVATE SYNDACTYL_USB_PRODUCT="syndactyl receiver")
+target_compile_definitions(app PRIVATE THENAR_USB_PRODUCT="thenar receiver")
 
 # The Siri Remote's audio is Opus (CELT-only, 16 kHz mono, 20 ms frames), decoded on the board with libopus
 # (BSD-3-Clause, https://opus-codec.org). Its source is not in this repository: clone it once into the Zephyr workspace,

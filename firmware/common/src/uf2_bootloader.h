@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  */
 
-#ifndef SYNDACTYL_UF2_BOOTLOADER_H_
-#define SYNDACTYL_UF2_BOOTLOADER_H_
+#ifndef THENAR_UF2_BOOTLOADER_H_
+#define THENAR_UF2_BOOTLOADER_H_
 
 #include <zephyr/usb/usbd_msg.h>
 

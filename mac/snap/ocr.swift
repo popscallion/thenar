@@ -1,5 +1,5 @@
-// Copyright (c) 2026 The syndactyl authors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 The thenar authors
+// SPDX-License-Identifier: MIT-0
 //
 // Text recognition: the second source of targets. Each window snap reads (the one under the pointer first) is captured
 // as its own image (not the screen's pixels over its frame, so a window lying over part of it is never read as its
@@ -16,7 +16,7 @@ struct TextLine { let frame: CGRect; let text: String }
 
 final class Recognizer: @unchecked Sendable {   // its state is touched on the scan queue only
     static let shared = Recognizer()
-    let queue = DispatchQueue(label: "org.syndactyl.snap.ocr", qos: .utility)
+    let queue = DispatchQueue(label: "org.thenar.snap.ocr", qos: .utility)
     var busy = false
     var results = [String: (lines: [TextLine], at: Date)]()   // by index key; read and written on the scan queue
     var lastMs = 0.0

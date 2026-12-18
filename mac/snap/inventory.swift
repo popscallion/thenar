@@ -1,10 +1,10 @@
-// Copyright (c) 2026 The syndactyl authors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 The thenar authors
+// SPDX-License-Identifier: MIT-0
 //
 // The inventory: on request, everything macOS's accessibility data says is on screen, with a picture of each display,
 // so what can be clicked can be compared with what the accessibility data exposes. Requested by changing the setting
-// "inventory" (defaults write org.syndactyl.snap inventory <any new value>); written to
-// ~/Library/Logs/syndactyl/inventory/<time>/: elements.jsonl (one element a line) and display-<n>.png (needs the Screen
+// "inventory" (defaults write org.thenar.snap inventory <any new value>); written to
+// ~/Library/Logs/thenar/inventory/<time>/: elements.jsonl (one element a line) and display-<n>.png (needs the Screen
 // Recording permission; without it the elements are still written). A value starting "all" walks every window of every
 // ordinary app, covered ones too (not only those with a window on screen), asking Electron apps for their whole tree
 // first: a survey of what each app exposes, with nothing arranged on screen.
@@ -28,7 +28,7 @@ enum Inventory {
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd-HHmmss"
         let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/syndactyl/inventory/\(f.string(from: Date()))")
+            .appendingPathComponent("Library/Logs/thenar/inventory/\(f.string(from: Date()))")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         say("inventory: writing \(dir.path)")
         capture(into: dir)

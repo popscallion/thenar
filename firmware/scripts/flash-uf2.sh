@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 The syndactyl authors
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 The thenar authors
+# SPDX-License-Identifier: MIT-0
 #
 # Flash a UF2 image onto a board with a UF2 bootloader (the Seeed XIAO nRF52840 ships with one), plugged into this
 # computer or into another one reached over ssh.
@@ -9,7 +9,7 @@
 #
 #   --ssh HOST    the board is plugged into HOST (macOS or Linux): the image and this script go there over ssh.
 #   --port PORT   the board's USB serial port, when it has more than one candidate (/dev/cu.usbmodem*, /dev/ttyACM*).
-#   --match TEXT  part of the board's USB product name, to tell when it is back after flashing (default: syndactyl).
+#   --match TEXT  part of the board's USB product name, to tell when it is back after flashing (default: thenar).
 #   --wait N      seconds to wait for the UF2 drive to appear (default: 10).
 #
 # If the board already shows as a UF2 drive (a double-tap of its reset button does that), the image is copied onto it.
@@ -26,7 +26,7 @@ for a in "$@"; do [ "$a" = --local ] && trap 'printf "flash-uf2 result: %s\n" "$
 
 usage() { sed -n '8,14p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
-image="" host="" port="" match="syndactyl" wait_s=10 local_mode=0
+image="" host="" port="" match="thenar" wait_s=10 local_mode=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--ssh) host="${2:-}"; shift 2 ;;

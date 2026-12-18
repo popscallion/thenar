@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  *
  * See remote.h. The remote's Opus frames are decoded here, on the board, and played as the USB microphone.
  */
@@ -75,7 +75,7 @@ static int settings_set(const char *name, size_t len, settings_read_cb read_cb, 
 	return 0;
 }
 
-SETTINGS_STATIC_HANDLER_DEFINE(syndactyl, "syndactyl", NULL, settings_set, NULL, NULL);
+SETTINGS_STATIC_HANDLER_DEFINE(thenar, "thenar", NULL, settings_set, NULL, NULL);
 
 /* --- The remote's audio: Opus frames queued by the Bluetooth thread, decoded on a thread of their own. ------------ */
 
@@ -455,7 +455,7 @@ static const struct touchpad_output pad_output = {
 
 /* --- Pause while the computer has USB suspended (asleep). -------------------------------------------------------- */
 
-void syndactyl_usb_event(const struct usbd_msg *msg)
+void thenar_usb_event(const struct usbd_msg *msg)
 {
 	if (msg->type == USBD_MSG_SUSPEND) {
 		keymap_reset();
@@ -574,7 +574,7 @@ static int cmd_dictation(const struct shell *sh, size_t argc, char **argv)
 			return -EINVAL;
 		}
 		value = dictation_key;
-		settings_save_one("syndactyl/key", &value, sizeof(value));
+		settings_save_one("thenar/key", &value, sizeof(value));
 	}
 	shell_print(sh, "dictation key: %s (held now: 0x%02x)", dictation_key == KEY_RIGHT_ALT ? "Right Option" : "F18",
 		    keyboard_held());

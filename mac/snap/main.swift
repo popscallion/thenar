@@ -1,10 +1,10 @@
-// Copyright (c) 2026 The syndactyl authors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 The thenar authors
+// SPDX-License-Identifier: MIT-0
 //
-// syndactyl-snap: focus for the remote's pointer. While the thumb is on the remote's touchpad (and for a moment after it
+// thenar-snap: focus for the remote's pointer. While the thumb is on the remote's touchpad (and for a moment after it
 // lifts), a target is outlined and the pointer is placed on it; a press lands where the pointer is, never anywhere else.
 //
-// Inputs: distributed notifications "org.syndactyl.pad" with object "down" (the thumb landed), "up" (it lifted),
+// Inputs: distributed notifications "org.thenar.pad" with object "down" (the thumb landed), "up" (it lifted),
 // "layer-down" and "layer-up" (Play/Pause held: precision), "locked-down" and "locked-up" (a touch under the pocket
 // lock: a note, never a touch), posted by the receiver's helper; and the receiver's own
 // movement, read as a HID device (hid.swift). Needs Accessibility permission (reading what is on screen, and the event
@@ -18,8 +18,8 @@
 // (precision) the pointer moves freely, nothing is outlined, and a beam shows where it is heading. After a lift the
 // outlined target stays for a second, unchanged.
 //
-// Settings (defaults write org.syndactyl.snap NAME VALUE; read every second): enabled (1), log (1: each change of
-// target), probe, textleak (ms, 10), cursorlag (ms, 35). The colour, width and halo of
+// Settings (defaults write org.thenar.snap NAME VALUE; read every second): enabled (1), log (1: each change of
+// target), probe, textleak (ms, 10), cursorlag (ms, 35). The color, width and halo of
 // the outline: color, width, halo.
 
 import AppKit
@@ -46,7 +46,7 @@ struct Settings {
     var cursorLag: Int = 35       // ms the pointer waits after the outline moves, so the two arrive on screen together
 
     static func read() -> Settings {
-        let d = UserDefaults.standard   // the app's own domain, org.syndactyl.snap
+        let d = UserDefaults.standard   // the app's own domain, org.thenar.snap
         var s = Settings()
         if d.object(forKey: "enabled") != nil { s.enabled = d.bool(forKey: "enabled") }
         if d.object(forKey: "log") != nil { s.log = d.bool(forKey: "log") }
@@ -59,7 +59,7 @@ struct Settings {
 
 var settings = Settings.read()
 
-/// The outline's colour: the setting "color" (hex, e.g. FF9F0A), bright orange by default.
+/// The outline's color: the setting "color" (hex, e.g. FF9F0A), bright orange by default.
 var outlineColor: NSColor {
     let hex = (UserDefaults.standard.string(forKey: "color") ?? "FF9F0A").trimmingCharacters(in: CharacterSet(charactersIn: "# "))
     guard hex.count == 6, let v = UInt32(hex, radix: 16) else { return .systemOrange }
@@ -302,8 +302,8 @@ final class OverlayView: NSView {
             text.draw(at: CGPoint(x: box.minX + 8, y: box.minY + 4))
         }
         if let (r, a) = outline {
-            // Two-tone, never the system accent colour (selected menu items and buttons are drawn in it): a dark halo
-            // under a bright stroke reads on light, dark and accent-coloured backgrounds alike. 1.5 points outside.
+            // Two-tone, never the system accent color (selected menu items and buttons are drawn in it): a dark halo
+            // under a bright stroke reads on light, dark and accent-colored backgrounds alike. 1.5 points outside.
             let path = NSBezierPath(roundedRect: r.insetBy(dx: -1.5, dy: -1.5), xRadius: 5, yRadius: 5)
             let d = UserDefaults.standard
             let width = d.object(forKey: "width") != nil ? CGFloat(max(1, min(6, d.double(forKey: "width")))) : 2
@@ -376,7 +376,7 @@ final class Snap {
     var lastScroll: TimeInterval = 0
     var scrollQuietUntil: TimeInterval = 0
     var mode = "slow"
-    let queue = DispatchQueue(label: "org.syndactyl.snap.scan", qos: .userInteractive)
+    let queue = DispatchQueue(label: "org.thenar.snap.scan", qos: .userInteractive)
     var scans = 0, scanMsTotal = 0.0, scanMsWorst = 0.0
 
     var active: Bool { settings.enabled && trustedNow && (touching || Date() < activeUntil) }
@@ -525,7 +525,7 @@ final class Snap {
         }
     }
 
-    /// Where the pointer rests on a target: its centre along the latest step's direction, and across it the pointer keeps
+    /// Where the pointer rests on a target: its center along the latest step's direction, and across it the pointer keeps
     /// the place it had, as far as that lies inside the target (so stepping down a column of rows of different widths, or
     /// along a row of buttons of different heights, it does not jump from side to side).
     func restPoint(_ tg: Target) -> CGPoint {
@@ -904,7 +904,7 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 
 let trusted = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
-say("syndactyl-snap starting; Accessibility \(trusted ? "granted" : "not yet granted (waiting)")")
+say("thenar-snap starting; Accessibility \(trusted ? "granted" : "not yet granted (waiting)")")
 
 func begin() {
     trustedNow = true
@@ -924,7 +924,7 @@ func waitForTrust() {
 }
 waitForTrust()
 
-DistributedNotificationCenter.default().addObserver(forName: Notification.Name("org.syndactyl.pad"), object: nil,
+DistributedNotificationCenter.default().addObserver(forName: Notification.Name("org.thenar.pad"), object: nil,
                                                     queue: .main) { n in
     switch n.object as? String {
     case "down": snap.padDown()
@@ -945,7 +945,7 @@ Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
     Inventory.check(UserDefaults.standard.string(forKey: "inventory"))
 }
 Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in snap.report() }
-let iconQueue = DispatchQueue(label: "org.syndactyl.snap.icons", qos: .utility)
+let iconQueue = DispatchQueue(label: "org.thenar.snap.icons", qos: .utility)
 Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { _ in
     if trustedNow { iconQueue.async { refreshMenuIcons() } }
 }

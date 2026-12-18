@@ -34,19 +34,19 @@ Zephyr v4.5.0 and Zephyr SDK 1.0.1) and libopus, which is not in this repository
 (or pass `-DOPUS_DIR=<path>`), then apply the patches in `../patches/zephyr/` to the workspace's Zephyr tree (see the
 README there) and build:
 
-    west build -b xiao_ble/nrf52840/sense path/to/syndactyl/firmware/receiver
+    west build -b xiao_ble/nrf52840/sense path/to/thenar/firmware/receiver
 
 ## Flash
 
 The first time, double-tap the reset button (the factory sketch ignores the software restart), then
-`path/to/syndactyl/firmware/scripts/flash-uf2.sh build/zephyr/zephyr.uf2 --match "syndactyl receiver"`. After that no
+`path/to/thenar/firmware/scripts/flash-uf2.sh build/zephyr/zephyr.uf2 --match "thenar receiver"`. After that no
 button presses are needed: the script restarts the board into its bootloader with a 1200-baud touch on the console. If a
 program on the computer holds the console open (the helper below), stop it first: the touch needs the port to close.
 
 ## After flashing
 
 macOS may take the board for a new device after a flash that changes its USB layout (classes or interfaces added,
-removed or reordered), and a dictation app's microphone list then shows a second "syndactyl receiver": choose the
+removed or reordered), and a dictation app's microphone list then shows a second "thenar receiver": choose the
 current one.
 
 ## Pairing the remote
@@ -57,7 +57,7 @@ board. A device the remote is also paired with (an Apple TV) can take it back wh
 ## The computer side (optional)
 
 The helper in `../../mac/helper` (macOS) reads the board's console while it runs: into
-`~/Library/Logs/syndactyl/sense.log`, its usage lines into `usage.log` (`usage-report.py` sums them up), and the
+`~/Library/Logs/thenar/sense.log`, its usage lines into `usage.log` (`usage-report.py` sums them up), and the
 remote's battery into `battery.log`. It also plays a sound before the
 remote's 60 s limit: one tick 50 s into a press, three at 55 s (let go and press again to carry on). The receiver works
 without it.
@@ -74,4 +74,4 @@ On the console (on macOS, the first of its `/dev/cu.usbmodem*` ports), in Zephyr
 - `status`, `presses` (each press's microphone delay, buffer peak and dropped audio), `opus` (decode time per frame and
   the decoder's stack), `conns` (Bluetooth connections), `audio` (the USB microphone's buffer and counters).
 
-Licence: Apache-2.0 (`../LICENSE`).
+License: MIT-0 (`../../LICENSE`).

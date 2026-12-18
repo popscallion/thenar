@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  *
  * The Siri Remote on this receiver (../../common/src/siri_remote.c): its buttons and touchpad go through the keymap and
  * touchpad engines to the USB keyboard and mouse (hid_out.c); holding Siri is a clip, its Opus frames decoded here and
@@ -9,8 +9,8 @@
  * "status", "opus".
  */
 
-#ifndef SYNDACTYL_REMOTE_H_
-#define SYNDACTYL_REMOTE_H_
+#ifndef THENAR_REMOTE_H_
+#define THENAR_REMOTE_H_
 
 /* Start: the keymap, the touchpad, the Opus decoder, the dictation key and the remote's link. Call after Bluetooth is
  * enabled and the settings are loaded. Returns 0 on success.

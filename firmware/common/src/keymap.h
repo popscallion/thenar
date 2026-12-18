@@ -1,24 +1,24 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  *
  * The Siri Remote's buttons as keys. Every button but Siri has four states: tap, hold, and the same two while
  * Play/Pause is held (the layer). Play/Pause alone, tapped, is Return. Siri is the dictation key and lives in
  * siri_remote.c and clip_key.c; while it is down, or while the dictation key is still held for its tail, every other
  * button is ignored (the dictation key is a modifier: Back would become a word or line delete).
  *
- * The centre click held while the finger travels is a drag (keymap_drag_request, from the touchpad).
+ * The center click held while the finger travels is a drag (keymap_drag_request, from the touchpad).
  *
  * The map is the Mac's, fixed in keymap.c for now. Safety: everything is released when keymap_reset() is called (pause,
  * a lost link), repeats stop after 10 s, and a switcher lets go of its modifier after 10 s. The app switcher (layer +
  * volume) holds Command while the layer is held, and only the volume rocker acts meanwhile; tab switching (volume)
  * holds Control until a pick, so apps with a recent-first tab list show it for as long as needed: a
- * Play/Pause or centre press picks and does nothing else, Power cancels (Escape), and any other button lets go of
+ * Play/Pause or center press picks and does nothing else, Power cancels (Escape), and any other button lets go of
  * Control before it acts.
  */
 
-#ifndef SYNDACTYL_KEYMAP_H_
-#define SYNDACTYL_KEYMAP_H_
+#ifndef THENAR_KEYMAP_H_
+#define THENAR_KEYMAP_H_
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -27,7 +27,7 @@
 #define REMOTE_TV     0x0001
 #define REMOTE_VOL_UP 0x0002
 #define REMOTE_VOL_DN 0x0004
-#define REMOTE_CENTRE 0x0008
+#define REMOTE_CENTER 0x0008
 #define REMOTE_POWER  0x0010
 #define REMOTE_SIRI   0x0020
 #define REMOTE_BACK   0x0040
@@ -52,7 +52,7 @@ struct keymap_output {
 	/* Optional (may be NULL): the pocket lock went on or off. */
 	void (*pocket_changed)(bool on);
 	/* Optional (may be NULL): one action taken, for a usage log: "button.gesture", with "L+" when on the layer, e.g.
-	 * "mute.tap", "L+back.press", "centre.drag", "play.tap". A repeat counts once, at its press.
+	 * "mute.tap", "L+back.press", "center.drag", "play.tap". A repeat counts once, at its press.
 	 */
 	void (*use)(const char *what);
 	/* Optional (may be NULL): Play/Pause (the layer) went down or up; with it held the touchpad points freely, and the
@@ -71,7 +71,7 @@ void keymap_buttons(uint16_t buttons);
  */
 void keymap_reset(void);
 
-/* The touchpad saw the finger travel while the centre click is held: make it a drag (left button down until the click
+/* The touchpad saw the finger travel while the center click is held: make it a drag (left button down until the click
  * comes up, Siri is pressed, a reset, or 30 s). Ignored unless the press is on the base layer and has not become its
  * hold (Return, at 0.4 s).
  */

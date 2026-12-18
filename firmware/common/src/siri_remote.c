@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  *
  * The 3rd-generation Siri Remote (A2854) over Bluetooth LE, with this board as the central. What the remote expects
  * comes from published work, not from Apple: SiriRemoteESP (github.com/Jakkumn/SiriRemoteESP, MIT), which runs the

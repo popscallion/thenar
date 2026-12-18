@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  *
  * The receiver's USB microphone: a buffer of decoded samples, handed to the host one 1 ms frame (16 samples) at each
  * USB start-of-frame, and silence whenever the buffer has nothing.

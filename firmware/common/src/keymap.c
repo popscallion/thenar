@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  */
 
 #include <stdarg.h>
@@ -45,11 +45,11 @@
 #define TICK_MS       10
 #define DRAG_CAP_MS   30000 /* a drag lets go of the button */
 
-#define CENTRE 3 /* REMOTE_CENTRE's bit */
+#define CENTER 3 /* REMOTE_CENTER's bit */
 #define POWER  4 /* REMOTE_POWER's bit */
 
 /* The buttons' names in the usage log, by bit. */
-static const char *const names[] = {"tv", "vol+", "vol-", "centre", "power", "siri", "back", "mute", "play",
+static const char *const names[] = {"tv", "vol+", "vol-", "center", "power", "siri", "back", "mute", "play",
 				    "up", "right", "down", "left"};
 
 #define BUTTONS 13
@@ -95,7 +95,7 @@ static const struct state_map map[BUTTONS][2] = {
 	[1] = {HELD_TAB(KEY(M_CTRL | M_SHIFT, U_TAB)), SWITCHER(KEY(M_GUI, U_TAB))},
 	/* Volume down: next tab, the same; the app switcher, previous. */
 	[2] = {HELD_TAB(KEY(M_CTRL, U_TAB)), SWITCHER(KEY(M_GUI | M_SHIFT, U_TAB))},
-	/* Centre: click, Return; right click, Return. */
+	/* Center: click, Return; right click, Return. */
 	[3] = {TAP_HOLD(CLICK(1), KEY(0, U_RETURN)), TAP_HOLD(CLICK(2), KEY(0, U_RETURN))},
 	/* Power: Escape, lock screen; close tab or window, the pocket lock. */
 	[4] = {TAP_HOLD(KEY(0, U_ESC), KEY(M_CTRL | M_GUI, U_Q)), TAP_HOLD(KEY(M_GUI, U_W), POCKET)},
@@ -137,14 +137,14 @@ static atomic_t raw;
 static bool play_down, play_used;
 static int64_t play_at;
 /* A switcher holds one modifier between presses: Command for the app switcher (while the layer is held), Control for
- * tab switching (until a pick: a Play/Pause or centre press picks and does nothing else, Power cancels with Escape, any
+ * tab switching (until a pick: a Play/Pause or center press picks and does nothing else, Power cancels with Escape, any
  * other button picks; so an app with a recent-first list shows it for as long as needed).
  */
 static uint8_t held;
 static int64_t held_at;
 static bool pocket;
 static atomic_t reset_pending;
-/* A drag: the centre click held while the finger moves (asked by the touchpad, keymap_drag_request). */
+/* A drag: the center click held while the finger moves (asked by the touchpad, keymap_drag_request). */
 static atomic_t drag_pending, dragging;
 static int64_t drag_at;
 
@@ -278,10 +278,10 @@ static void end_drag(const char *why)
 	}
 }
 
-/* The centre click becomes a drag: only a press on the base layer that has not yet become its hold (Return). */
+/* The center click becomes a drag: only a press on the base layer that has not yet become its hold (Return). */
 static void start_drag(void)
 {
-	struct bstate *b = &bs[CENTRE];
+	struct bstate *b = &bs[CENTER];
 
 	if (!b->down || b->layer || b->held_fired || pocket || held || atomic_get(&dragging)) {
 		return;
@@ -291,7 +291,7 @@ static void start_drag(void)
 	drag_at = k_uptime_get();
 	atomic_set(&dragging, 1);
 	note("drag: button down");
-	used(CENTRE, false, "drag");
+	used(CENTER, false, "drag");
 }
 
 /* Let go of everything; buttons still held count again only once released. */
@@ -319,13 +319,13 @@ static void press(int i, int64_t t)
 		return; /* Command is down: only walking through apps */
 	}
 	if (held == M_CTRL && m->kind != K_HELD_TAB && !layer) {
-		if (i == CENTRE || i == POWER) {
+		if (i == CENTER || i == POWER) {
 			if (i == POWER) {
 				out->keys(M_CTRL, U_ESC); /* cancel: Escape while Control is still down */
 				out->keys(M_CTRL, 0);
-				note("switcher: cancelled");
+				note("switcher: canceled");
 			} else {
-				note("switcher: picked (centre)");
+				note("switcher: picked (center)");
 			}
 			end_switcher();
 			used(i, false, "switcher");
@@ -419,7 +419,7 @@ static void handle(uint16_t now, int64_t t)
 	bool ignore = false;
 
 	prev = now;
-	if ((changed & REMOTE_CENTRE) && !(now & REMOTE_CENTRE)) {
+	if ((changed & REMOTE_CENTER) && !(now & REMOTE_CENTER)) {
 		end_drag("released");
 	}
 	if (now & REMOTE_SIRI) {

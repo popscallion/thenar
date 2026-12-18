@@ -1,5 +1,5 @@
-// Copyright (c) 2026 The syndactyl authors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 The thenar authors
+// SPDX-License-Identifier: MIT-0
 //
 // The receiver's own movement, read from it as a HID device: the touchpad's travel before macOS accelerates it, and
 // known to be the remote's (another mouse is not). While snap holds the movement (an output report the receiver needs

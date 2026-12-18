@@ -1,14 +1,14 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  *
  * The Sense's own microphone (an MSM261 PDM microphone on the board), captured at 16 kHz mono in 20 ms blocks and
  * handed to one consumer: the fallback microphone (into the USB microphone while the computer listens with no remote
  * press).
  */
 
-#ifndef SYNDACTYL_MIC_IN_H_
-#define SYNDACTYL_MIC_IN_H_
+#ifndef THENAR_MIC_IN_H_
+#define THENAR_MIC_IN_H_
 
 #include <stdbool.h>
 #include <stddef.h>

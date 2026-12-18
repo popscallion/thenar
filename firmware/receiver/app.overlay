@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  *
  * A USB Audio Class 2 microphone (mono, 16 kHz, 16-bit) and a HID keyboard and mouse (see src/hid_out.c).
  */
@@ -53,7 +53,7 @@
 	 */
 	hid_remote: hid_remote {
 		compatible = "zephyr,hid-device";
-		label = "syndactyl keyboard";
+		label = "thenar keyboard";
 		protocol-code = "none";
 		in-report-size = <9>;
 		in-polling-period-us = <1000>;

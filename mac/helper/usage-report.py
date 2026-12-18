@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 The syndactyl authors
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 The thenar authors
+# SPDX-License-Identifier: MIT-0
 #
-# A summary of the usage log the helper keeps (~/Library/Logs/syndactyl/usage.log): how often each of the remote's
+# A summary of the usage log the helper keeps (~/Library/Logs/thenar/usage.log): how often each of the remote's
 # mappings was used, how much the touchpad was, how much was dictated, and how often editing followed a dictation.
 # Meant to answer coarse questions (is the touchpad part of daily use; are the editing keys used right after dictating;
 # which mappings never fire), not to rank mappings: some are rare by nature and still essential (KEEP below).
@@ -28,11 +28,11 @@ MAPPINGS = {
     "vol-.press": "next tab",
     "L+vol+.press": "app switcher, next",
     "L+vol-.press": "app switcher, previous",
-    "centre.tap": "click",
-    "centre.hold": "Return",
-    "centre.drag": "drag",
-    "L+centre.tap": "right click",
-    "L+centre.hold": "Return",
+    "center.tap": "click",
+    "center.hold": "Return",
+    "center.drag": "drag",
+    "L+center.tap": "right click",
+    "L+center.hold": "Return",
     "power.tap": "Escape",
     "power.hold": "lock screen",
     "L+power.tap": "close tab or window (Cmd+W)",
@@ -63,7 +63,7 @@ KEEP = {"L+tv.hold", "L+power.hold", "power.hold"}
 
 # Editing actions, for "editing right after a dictation".
 EDITING = {
-    "back.press", "back.words", "L+back.press", "L+back.words", "centre.hold", "L+centre.hold", "play.tap",
+    "back.press", "back.words", "L+back.press", "L+back.words", "center.hold", "L+center.hold", "play.tap",
     "up.press", "right.press", "down.press", "left.press", "L+up.press", "L+right.press", "L+down.press",
     "L+left.press", "power.tap",
 }
@@ -101,7 +101,7 @@ def touch_fields(rest):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("log", nargs="?", default=os.path.expanduser("~/Library/Logs/syndactyl/usage.log"))
+    ap.add_argument("log", nargs="?", default=os.path.expanduser("~/Library/Logs/thenar/usage.log"))
     ap.add_argument("--since", type=dt.date.fromisoformat)
     ap.add_argument("--until", type=dt.date.fromisoformat)
     a = ap.parse_args()

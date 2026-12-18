@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  *
  * See mic_in.h. The set-up follows Zephyr's DMIC sample, which has an overlay for this board (the microphone's power
  * switch on at boot, pdm0 enabled; app.overlay here).

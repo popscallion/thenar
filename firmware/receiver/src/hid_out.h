@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  *
  * The receiver's USB keyboard, consumer keys and mouse, as one HID device with three reports: keyboard (report 1, with
  * the fn key on Apple's top-case page), consumer (2), mouse (3: five buttons, X, Y, wheel, horizontal scroll), focus (4: X and Y on a vendor page, and an
@@ -12,8 +12,8 @@
  * suspended it, they are dropped (nothing is listening).
  */
 
-#ifndef SYNDACTYL_HID_OUT_H_
-#define SYNDACTYL_HID_OUT_H_
+#ifndef THENAR_HID_OUT_H_
+#define THENAR_HID_OUT_H_
 
 #include <stdbool.h>
 #include <stdint.h>

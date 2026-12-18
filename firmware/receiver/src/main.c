@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  *
  * Receiver on a Seeed XIAO nRF52840 Sense: one USB device that is a microphone, a keyboard and mouse and a serial
  * console, fed over Bluetooth LE by the Siri Remote (remote.c): its buttons and touchpad as keys and pointer, its audio
@@ -84,7 +84,7 @@ int main(void)
 	nrf_power_gpregret_set(NRF_POWER, 1, 0);
 	boot_audio = audio_out_init();
 	boot_keyboard = keyboard_init();
-	boot_usb = syndactyl_usb_enable();
+	boot_usb = thenar_usb_enable();
 	boot_bt = bt_enable(NULL);
 	if (boot_bt == 0) {
 		settings_load(); /* the identity address, the remote's bond and address, the dictation key */

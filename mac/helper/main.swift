@@ -1,14 +1,14 @@
-// Copyright (c) 2026 The syndactyl authors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 The thenar authors
+// SPDX-License-Identifier: MIT-0
 //
-// syndactyl-c6-bridge: the Mac's helper for the receiver (the XIAO nRF52840 Sense, USB product "syndactyl receiver").
+// thenar-helper: the Mac's helper for the receiver (the XIAO nRF52840 Sense, USB product "thenar receiver").
 // The receiver is a USB microphone and keyboard itself, so no audio passes through here; the helper reads what the board
-// prints on its serial ports and keeps it: the console in ~/Library/Logs/syndactyl/sense.log, the remote's usage lines
-// in usage.log (usage-report.py reads it), its battery level in battery.log. It tells syndactyl-snap (mac/snap) when the
+// prints on its serial ports and keeps it: the console in ~/Library/Logs/thenar/sense.log, the remote's usage lines
+// in usage.log (usage-report.py reads it), its battery level in battery.log. It tells thenar-snap (mac/snap) when the
 // thumb lands on and lifts from the remote's touchpad, and sounds the cue before the remote's 60 s limit. Commands
 // reach the board by writing to its console port; the replies land in sense.log.
 //
-//   syndactyl-c6-bridge        (no arguments; the name dates from the ESP32-C6 stand-in it was first written for)
+//   thenar-helper        (no arguments)
 
 import AVFoundation
 import Foundation
@@ -41,11 +41,11 @@ func tryOpenPort(_ path: String) -> Int32 {
     return fd
 }
 
-/// Every serial port whose USB device is "syndactyl receiver" is read (its console and its data port), whatever USB
+/// Every serial port whose USB device is "thenar receiver" is read (its console and its data port), whatever USB
 /// port it is plugged into, and each line goes by its content: console lines to sense.log; the usage lines ("remote:
 /// USE ...", "audio_out: press N: X ms") to the usage log; the remote's battery level to battery.log.
 enum Sense {
-    static let product = "syndactyl receiver"
+    static let product = "thenar receiver"
     static var reading = Set<String>()
     static let lock = NSLock()
 
@@ -128,7 +128,7 @@ enum Sense {
         // lines: a board still running older firmware would fill sense.log with base64.
         if line.hasPrefix("SYN ") { return }
         LineFile.sense.add(line)
-        // The thumb on the remote's touchpad, for syndactyl-snap (mac/snap): "pad down" when it lands, the usage
+        // The thumb on the remote's touchpad, for thenar-snap (mac/snap): "pad down" when it lands, the usage
         // line "USE touch ..." when it lifts; under the pocket lock "pad down locked" and "pad up locked", which snap
         // answers with a note, never a touch.
         if line.contains("remote: pad down locked") {
@@ -161,9 +161,9 @@ enum Sense {
     }
 }
 
-/// Tell syndactyl-snap whether the thumb is on the remote's touchpad.
+/// Tell thenar-snap whether the thumb is on the remote's touchpad.
 func padNotify(_ state: String) {
-    DistributedNotificationCenter.default().postNotificationName(Notification.Name("org.syndactyl.pad"),
+    DistributedNotificationCenter.default().postNotificationName(Notification.Name("org.thenar.pad"),
                                                                  object: state, userInfo: nil,
                                                                  deliverImmediately: true)
 }
@@ -171,7 +171,7 @@ func padNotify(_ state: String) {
 /// A sound before the remote's 60 s limit, so a long dictation needs no eye on the screen: macOS's Tink once 50 s into a
 /// press, three times fast at 55 s (chosen 2026-12-05), from the current output device (AirPods when they are it).
 /// The board keeps the dictation going if Siri is pressed again within 2 s of letting go after a long press
-/// (siri_remote.c, "stitch"), so: hear the three, let go, press again, carry on. Cancelled by the press's release.
+/// (siri_remote.c, "stitch"), so: hear the three, let go, press again, carry on. Canceled by the press's release.
 ///
 /// On time: macOS lets a background program's timers run late by up to about a tenth of their length to save power, and
 /// asyncAfter's 50 s cue fired at 53.3 s (MEASURED 2026-12-05). So a timer with 10 ms of leeway, and the helper
@@ -233,7 +233,7 @@ enum CapCue {
     }
 }
 
-/// A log file in ~/Library/Logs/syndactyl/, one timestamped line at a time, safe from any thread: the usage log (each
+/// A log file in ~/Library/Logs/thenar/, one timestamped line at a time, safe from any thread: the usage log (each
 /// action the board reports and each dictation's length: which mapping and when, never any text; usage-report.py reads
 /// it), the board's console log, and the remote's battery level.
 final class LineFile {
@@ -251,7 +251,7 @@ final class LineFile {
     }()
 
     init(name: String) {
-        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/syndactyl")
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/thenar")
         let url = dir.appendingPathComponent(name)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: url.path) {
@@ -270,11 +270,9 @@ final class LineFile {
 
 let args = CommandLine.arguments.dropFirst()
 if args.contains("-h") || args.contains("--help") {
-    print("usage: syndactyl-c6-bridge (no arguments: it finds the receiver by its USB identity)")
+    print("usage: thenar-helper (no arguments: it finds the receiver by its USB identity)")
     exit(0)
 }
-// A launch agent installed before the C6 was retired may still pass a port; it is not needed, so it is not fatal.
-if !args.isEmpty { print("arguments ignored: \(args.joined(separator: " "))") }
-print("syndactyl-c6-bridge: reading every \"\(Sense.product)\" serial port into ~/Library/Logs/syndactyl/")
+print("thenar-helper: reading every \"\(Sense.product)\" serial port into ~/Library/Logs/thenar/")
 Sense.start()
 dispatchMain()

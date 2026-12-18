@@ -1,9 +1,9 @@
-// Copyright (c) 2026 The syndactyl authors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 The thenar authors
+// SPDX-License-Identifier: MIT-0
 //
 // The index: the targets of the window under the pointer, read from its accessibility tree once and reused, instead of
 // sampling points around the pointer. Each element counts only if it is visible: inside its scroll areas' visible
-// frames, on a screen, and in the window that is topmost at the element's centre. The menu bar (its menus and icons)
+// frames, on a screen, and in the window that is topmost at the element's center. The menu bar (its menus and icons)
 // and the Dock are indexed the same way.
 
 import AppKit
@@ -238,7 +238,7 @@ func indexAt(_ p: CGPoint, maxAge: TimeInterval = indexMaxAge, wins given: [WinI
 }
 
 var coveredSaid = Set<String>()     // scan queue only: covered targets already logged
-var shownCache = [String: (shown: Bool, at: Date)]()   // scan queue only: whether each target is on top at its centre,
+var shownCache = [String: (shown: Bool, at: Date)]()   // scan queue only: whether each target is on top at its center,
 // and when that was asked (an answer lasts 1 s: a toast or dialog can appear without a click, touch or scroll)
 func shown(_ t: Target) -> Bool? { shownCache[shownKey(t)]?.shown }
 func shownAge(_ t: Target) -> TimeInterval { shownCache[shownKey(t)].map { Date().timeIntervalSince($0.at) } ?? .infinity }
@@ -246,7 +246,7 @@ func shownKey(_ t: Target) -> String {
     "\(t.role) \(Int(t.frame.minX)),\(Int(t.frame.minY)) \(Int(t.frame.width))x\(Int(t.frame.height))"
 }
 
-/// Whether the app finds this target (or something inside it) at the target's centre; nil if it cannot say.
+/// Whether the app finds this target (or something inside it) at the target's center; nil if it cannot say.
 /// Asks the system first (it answers with whatever is on screen there, whichever process drew it: a save panel, an
 /// extension's view), then the app; the target is shown if either answer is it or lies inside it.
 let systemWide = AXUIElementCreateSystemWide()
@@ -296,7 +296,7 @@ func shownAt(_ t: Target, pid: pid_t) -> Bool? {
     let sysHit = hitAt(systemWide)
     let viaSystem = matches(sysHit)
     if viaSystem == true { return true }
-    // Another app's window answered at the target's centre: the target lies under it. (The app's own hit test, asked
+    // Another app's window answered at the target's center: the target lies under it. (The app's own hit test, asked
     // next, would find the target regardless of what lies over its window.)
     var sysPid: pid_t = 0
     if let h = sysHit { AXUIElementGetPid(h, &sysPid) }
@@ -394,7 +394,7 @@ func indexPool(at p: CGPoint, radius: CGFloat) -> Pool {
         // page), checked against this fetch's window list, not the one the index was built with (up to 3 s old).
         if !system { mine = mine.filter { onTop(x.pid, x.frame, at: CGPoint(x: $0.frame.midX, y: $0.frame.midY), in: wins) } }
         // Covered inside its own window (an overlay, a collapsed or scrolled-away part the tree still lists): ask the
-        // app what is at each target's centre, nearest first, a few per fetch, and drop those answering with another.
+        // app what is at each target's center, nearest first, a few per fetch, and drop those answering with another.
         if !system {
             // Checked continuously, a little each fetch: never-checked first, then the oldest answers (older than 0.5 s),
             // nearest first; an answer is kept until checked again.

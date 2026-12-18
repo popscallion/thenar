@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  */
 
-#ifndef SYNDACTYL_KEYBOARD_H_
-#define SYNDACTYL_KEYBOARD_H_
+#ifndef THENAR_KEYBOARD_H_
+#define THENAR_KEYBOARD_H_
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -16,7 +16,7 @@
 #define KEY_MODIFIER_LAST  0xE7
 #define KEY_RIGHT_ALT      0xE6 /* Right Option on a Mac */
 
-/* Register the USB keyboard. Call before syndactyl_usb_enable(). Returns 0 on success. */
+/* Register the USB keyboard. Call before thenar_usb_enable(). Returns 0 on success. */
 int keyboard_init(void);
 
 /* Press (down = true) or release one key. One key at a time: pressing another replaces it. Returns 0 on success,

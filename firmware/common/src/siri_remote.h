@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  *
  * Apple's 3rd-generation Siri Remote (A2854, USB-C) as a handheld: the board is the Bluetooth LE central the remote
  * pairs with. Holding the Siri button is a clip: the key goes down (clip_key.c), the remote's Opus audio frames go to the
@@ -9,8 +9,8 @@
  * (the remote's address is kept as "syn/remote/addr"), and clip_key_init() done by the board before the first clip.
  */
 
-#ifndef SYNDACTYL_SIRI_REMOTE_H_
-#define SYNDACTYL_SIRI_REMOTE_H_
+#ifndef THENAR_SIRI_REMOTE_H_
+#define THENAR_SIRI_REMOTE_H_
 
 #include <stdbool.h>
 #include <stddef.h>

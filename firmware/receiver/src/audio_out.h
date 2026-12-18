@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  */
 
-#ifndef SYNDACTYL_AUDIO_OUT_H_
-#define SYNDACTYL_AUDIO_OUT_H_
+#ifndef THENAR_AUDIO_OUT_H_
+#define THENAR_AUDIO_OUT_H_
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -12,7 +12,7 @@
 
 #define AUDIO_SAMPLE_RATE_HZ 16000
 
-/* Hook the buffer up to the USB microphone. Call before syndactyl_usb_enable(). Returns 0 on success. */
+/* Hook the buffer up to the USB microphone. Call before thenar_usb_enable(). Returns 0 on success. */
 int audio_out_init(void);
 
 /* A clip starts: playback waits until a little audio has gathered, to ride out radio jitter. */

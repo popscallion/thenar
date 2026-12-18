@@ -1,14 +1,14 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  *
  * The dictation key for a clip of audio, whichever handheld it came from: down the moment a clip starts; up once the
  * clip's audio has been passed on to the computer (or a wait has run out), plus a short tail. One key for the board, so
  * a clip from one handheld that starts while another's key is still waiting to come up takes the key over.
  */
 
-#ifndef SYNDACTYL_CLIP_KEY_H_
-#define SYNDACTYL_CLIP_KEY_H_
+#ifndef THENAR_CLIP_KEY_H_
+#define THENAR_CLIP_KEY_H_
 
 #include <stdbool.h>
 #include <stddef.h>

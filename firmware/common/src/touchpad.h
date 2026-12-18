@@ -1,18 +1,18 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  *
  * The Siri Remote's touch surface as a pointer and a scroll wheel. One finger moves the pointer; with Play/Pause held
  * (the layer) it still does, and the computer's snapping stands aside (precision); with "circle" on, a touch that lands near the edge
  * scrolls by going round it (clockwise is down). A finger hovering near the pad is not a touch. Two fingers do
  * nothing of their own: only the first finger counts. The pointer freezes while any button is down and briefly after
- * (a click presses through the glass and moves the reading), except in a drag (the centre click held while the finger
+ * (a click presses through the glass and moves the reading), except in a drag (the center click held while the finger
  * travels: the left button stays down and the pointer moves), and every touch is ignored while Siri is down. Frames
  * come about every 15 ms while a finger touches, none otherwise.
  */
 
-#ifndef SYNDACTYL_TOUCHPAD_H_
-#define SYNDACTYL_TOUCHPAD_H_
+#ifndef THENAR_TOUCHPAD_H_
+#define THENAR_TOUCHPAD_H_
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -45,11 +45,11 @@ void touchpad_buttons(uint16_t buttons);
  * touch lands or a click); "lift" (1 freezes the pointer while the touch byte falls, the finger leaving). A touch starts
  * with the remote's own hover flag clear and the touch byte at "floor" or more, or the touch byte at "soft" or more for
  * "streak" readings in a row, flag or not; "keep" is how far the touch byte may then fall before the touch ends (the
- * flag no longer counts). Edge scrolling: "circle" (1: a touch landing beyond "edge" from the centre that goes round
+ * flag no longer counts). Edge scrolling: "circle" (1: a touch landing beyond "edge" from the center that goes round
  * it, judged after "rimsettle" readings: pointing once it comes "rimbail" in from "edge" or its travel toward or away
- * from the centre passes "rimratio" tenths of its travel round it, otherwise a scroll from "turn" milliradians round;
- * 0 off), "angle" (milliradians a step), "cx" and "cy" (the pad's centre), "invert" (1 reverses the direction).
- * Dragging: "drag" (pad units the finger travels with the centre click held, before it becomes its hold, for the click
+ * from the center passes "rimratio" tenths of its travel round it, otherwise a scroll from "turn" milliradians round;
+ * 0 off), "angle" (milliradians a step), "cx" and "cy" (the pad's center), "invert" (1 reverses the direction).
+ * Dragging: "drag" (pad units the finger travels with the center click held, before it becomes its hold, for the click
  * to become a drag; 0 off). "rejoin" (ms: a shorter gap in the readings continues the touch). "off" (1 turns the
  * touchpad off). "trace" (1: a line a reading). Returns 0, or -EINVAL.
  */

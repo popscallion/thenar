@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  *
  * Restart into the UF2 bootloader when the computer sets the serial console to 1200 baud (the "touch" Arduino-compatible
  * boards answer; they also wait for the port to close, which here never happens while the computer's helper holds the

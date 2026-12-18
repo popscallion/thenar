@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2026 The syndactyl authors
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 The thenar authors
+ * SPDX-License-Identifier: MIT-0
  *
  * The frame layout, as measured on remote firmware 0x0033 (the remote-route plan, its touch test): byte 0 is 0x32,
  * bytes 1-2 a counter (2 counts a millisecond; frames 14 to 16 ms apart), byte 3 flags, then 7 bytes a finger: X and Y
@@ -8,7 +8,7 @@
  * hover (about 25 to 37 touching, 3 to 14 with the finger a few millimetres away, where size and pressure stay as high
  * as a touch), then a byte whose bit 0x02 is the remote's own hover flag: set while the finger is near but not touching
  * (in the logs, set on 234 of 254 readings at touch byte 6 to 10 and clear on 122 of 145 at 11 to 15, where a light
- * landing begins; it stays clear through a lift-off's slide, so the lift guard is still needed). The centre rests
+ * landing begins; it stays clear through a lift-off's slide, so the lift guard is still needed). The center rests
  * near (-340, -400) and the edge is about 390 units out. A click shows one frame of zero
  * size and pressure: that is skipped, not taken as a lift.
  *
@@ -40,7 +40,7 @@
 #define SETTLE_FRAMES 2   /* the first frames of a touch move while the finger lands */
 #define FREEZE_MS     150 /* after a button comes up */
 
-#define BUTTONS_FREEZE (REMOTE_CENTRE | REMOTE_UP | REMOTE_RIGHT | REMOTE_DOWN | REMOTE_LEFT)
+#define BUTTONS_FREEZE (REMOTE_CENTER | REMOTE_UP | REMOTE_RIGHT | REMOTE_DOWN | REMOTE_LEFT)
 
 struct frame {
 	int16_t x, y;
@@ -53,7 +53,7 @@ static const struct touchpad_output *out;
 /* Tuning (see touchpad.h and the knob table at touchpad_set). */
 static int angle = 350;
 static int edge = 280;        /* a touch landing farther out than this may be an edge scroll */
-static int cx = -354, cy = -412; /* the centre of the circle L traced round the rim (touch test) */
+static int cx = -354, cy = -412; /* the center of the circle L traced round the rim (touch test) */
 static int invert;
 static int off;
 static int circle = 1;        /* edge scroll: 1 a touch landing on the rim and going round it; 0 off */
@@ -68,13 +68,13 @@ static int streak_need = 3;   /* for this many readings in a row */
 static int floor_contact = 10; /* the lowest touch byte that starts a touch with the hover bit clear */
 static int smooth = 40;       /* precision: percent of each new reading taken */
 static int lift = 1;          /* 1: freeze while the touch byte falls (the finger lifting) */
-static int turn = 220;        /* edge scroll starts after this much turn round the centre, milliradians */
-static int rim_ratio = 15;    /* tenths: travel toward or away from the centre over travel round it beyond which a rim
+static int turn = 220;        /* edge scroll starts after this much turn round the center, milliradians */
+static int rim_ratio = 15;    /* tenths: travel toward or away from the center over travel round it beyond which a rim
 			       * touch is pointing */
 static int rim_bail = 100;    /* a rim touch coming this far in from "edge" is pointing */
 static int bend = 5;          /* percent: at "turn", an edge scroll only if the movement's own heading has turned at least
-			       * this share of its turn round the centre, either way (a thumb's arc about its joint can
-			       * bend the other way); a straight stroke near the rim, which runs round the centre without
+			       * this share of its turn round the center, either way (a thumb's arc about its joint can
+			       * bend the other way); a straight stroke near the rim, which runs round the center without
 			       * turning, is pointing (0: not required) */
 #define BEND_SEG 6.0f         /* units: the heading is taken over segments at least this long (shorter ones are noise) */
 static int trace;
@@ -87,7 +87,7 @@ static bool falling;
 static int frames;
 enum mode { POINTING, RIM_UNDECIDED, CIRCLING };
 static enum mode mode;
-static float rim_tan, rim_rad; /* its travel round the centre and toward or away from it */
+static float rim_tan, rim_rad; /* its travel round the center and toward or away from it */
 static int rim_angle;         /* its turn, milliradians */
 static int rim_seen;          /* readings judged so far */
 static int rim_bend;          /* how far the movement's heading has turned, milliradians */
@@ -106,7 +106,7 @@ static int acc_angle;          /* edge-scroll turn not yet a step, in milliradia
 static atomic_t buttons;
 static int64_t freeze_until;
 
-/* A drag: the finger travels "drag" pad units (Manhattan) from where it was when the centre click went down, before the
+/* A drag: the finger travels "drag" pad units (Manhattan) from where it was when the center click went down, before the
  * click becomes its hold (Return); the keymap then holds the left button and the pointer moves until the click comes up.
  * 0 turns drag off. A click pressing through the glass moves the reading 10 to 25 units (MEASURED 2026-12-03, one click).
  */
@@ -156,7 +156,7 @@ static float absf(float v)
 	return v < 0 ? -v : v;
 }
 
-/* How far a point is from the pad's centre: the one measure for the landing test and the bail. */
+/* How far a point is from the pad's center: the one measure for the landing test and the bail. */
 static float radius(float x, float y)
 {
 	return sqrtf((x - cx) * (x - cx) + (y - cy) * (y - cy));
@@ -211,16 +211,16 @@ static void pointer(float dx, float dy)
 
 /* A touch that landed on the rim (the outer band, from "edge" out): hold its movement back until its own motion decides,
  * after "rimsettle" readings. Pointing as soon as it comes "rimbail" in from the rim, or its travel toward or away from
- * the centre passes "rimratio" tenths of its travel round it; otherwise, once it has turned "turn" milliradians round the
- * centre, an edge scroll if it curved ("bend"), pointing if it went straight (a sideways stroke near the top or bottom
- * runs round the centre without curving). No touch is left undecided between two thresholds. What was held back is
+ * the center passes "rimratio" tenths of its travel round it; otherwise, once it has turned "turn" milliradians round the
+ * center, an edge scroll if it curved ("bend"), pointing if it went straight (a sideways stroke near the top or bottom
+ * runs round the center without curving). No touch is left undecided between two thresholds. What was held back is
  * dropped when the touch turns out to be pointing (sent late, it arrived as a jump).
  */
 static void rim_decide(float dx, float dy, float x, float y)
 {
 	float ex = x - cx, ey = y - cy;
 	float r = radius(x, y);
-	float along = (dx * ex + dy * ey) / (r > 1 ? r : 1);   /* toward or away from the centre */
+	float along = (dx * ex + dy * ey) / (r > 1 ? r : 1);   /* toward or away from the center */
 	float around = (ex * dy - ey * dx) / (r > 1 ? r : 1);  /* round it */
 
 	if (++rim_seen <= rim_settle) {
@@ -262,14 +262,14 @@ static void rim_decide(float dx, float dy, float x, float y)
 
 static void edge_scroll(int lx, int ly, int x, int y)
 {
-	/* The turn between the last two readings, about the centre: sin of the angle = cross / (|a| |b|). */
+	/* The turn between the last two readings, about the center: sin of the angle = cross / (|a| |b|). */
 	int ax = lx - cx, ay = ly - cy, bx = x - cx, by = y - cy;
 	int64_t cross = (int64_t)ax * by - (int64_t)ay * bx;
 	int64_t r2 = (int64_t)ax * ax + (int64_t)ay * ay;
 	int wheel = 0;
 
 	if (r2 < 100 * 100) {
-		return; /* too near the centre to say which way it turns */
+		return; /* too near the center to say which way it turns */
 	}
 	acc_angle += (int)(cross * 1000 / r2);
 	while (acc_angle >= angle) {
@@ -387,7 +387,7 @@ static void handle(const struct frame *f)
 	}
 	uint16_t held_buttons = atomic_get(&buttons);
 
-	if (!(held_buttons & REMOTE_CENTRE)) {
+	if (!(held_buttons & REMOTE_CENTER)) {
 		press_based = false;
 		drag_asked = false;
 	}
@@ -399,7 +399,7 @@ static void handle(const struct frame *f)
 		pointer(dx, dy);
 	} else if ((held_buttons & BUTTONS_FREEZE) || f->at < freeze_until || frames <= SETTLE_FRAMES) {
 		/* a click pressing through the glass, or the finger landing: the dead zone applies again after */
-		if (drag && (held_buttons & BUTTONS_FREEZE) == REMOTE_CENTRE && frames > SETTLE_FRAMES && !precise) {
+		if (drag && (held_buttons & BUTTONS_FREEZE) == REMOTE_CENTER && frames > SETTLE_FRAMES && !precise) {
 			watch_drag(f);
 		}
 		tracef(frames <= SETTLE_FRAMES ? "settle" : "button");
