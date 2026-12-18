@@ -1,9 +1,11 @@
 /*
  * Copyright (c) 2026 The thenar authors
- * SPDX-License-Identifier: MIT-0
+ * Copyright (c) 2021 Nordic Semiconductor ASA
+ * SPDX-License-Identifier: Apache-2.0
  *
- * See mic_in.h. The set-up follows Zephyr's DMIC sample, which has an overlay for this board (the microphone's power
- * switch on at boot, pdm0 enabled; app.overlay here).
+ * See mic_in.h. The set-up follows Zephyr's DMIC sample (samples/drivers/audio/dmic, Copyright (c) 2021 Nordic
+ * Semiconductor ASA, Apache-2.0), which has an overlay for this board (the microphone's power switch on at boot, pdm0
+ * enabled; app.overlay here).
  */
 
 #include <errno.h>

@@ -8,8 +8,6 @@ keyboard and mouse: hold Siri and speak, and any dictation program that takes a 
 The remote's buttons are keys and its touchpad is a pointer. An optional Mac program, snap, moves the pointer from
 one button, link or field to the next, so the touchpad can be used without aiming.
 
-Built for one person's needs. It works for them on one Mac, and it is not a product.
-
 ## Layout
 
 - `firmware/receiver/`: the board, a Seeed XIAO nRF52840 Sense running Zephyr. Its README covers building, flashing,
@@ -22,6 +20,11 @@ Built for one person's needs. It works for them on one Mac, and it is not a prod
 
 ## License
 
-MIT-0 (`LICENSE`), except two parts that come from Zephyr and stay Apache-2.0 like Zephyr: the Zephyr patches, and
-`firmware/common/src/usb_device.c`, adapted from a Zephyr sample (license text: `firmware/patches/zephyr/LICENSE`).
+MIT-0 (`LICENSE`), except the parts that come from Zephyr, which stay Apache-2.0 like Zephyr (license text:
+`firmware/patches/zephyr/LICENSE`): the Zephyr patches; `firmware/common/src/usb_device.c`, adapted from a Zephyr
+sample; and `firmware/receiver/src/mic_in.c` and `firmware/receiver/app.overlay`, whose microphone set-up follows
+Zephyr's DMIC sample.
+
 libopus, which the firmware builds against, is not in this repository; it is BSD-3-Clause.
+
+How this is shared: `PROPAGULE.md`.

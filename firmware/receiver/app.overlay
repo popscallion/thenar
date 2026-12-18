@@ -1,6 +1,9 @@
 /*
  * Copyright (c) 2026 The thenar authors
- * SPDX-License-Identifier: MIT-0
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The microphone's power setting below follows the overlay for this board in Zephyr's DMIC sample
+ * (samples/drivers/audio/dmic/boards/xiao_ble_nrf52840_sense.overlay, Apache-2.0).
  *
  * A USB Audio Class 2 microphone (mono, 16 kHz, 16-bit) and a HID keyboard and mouse (see src/hid_out.c).
  */
