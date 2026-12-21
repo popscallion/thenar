@@ -2,21 +2,21 @@
  * Copyright (c) 2026 The thenar authors
  * SPDX-License-Identifier: MIT-0
  *
- * The frame layout, as measured on remote firmware 0x0033 (the remote-route plan, its touch test): byte 0 is 0x32,
+ * The frame layout, as measured on a remote with firmware 0x0033: byte 0 is 0x32,
  * bytes 1-2 a counter (2 counts a millisecond; frames 14 to 16 ms apart), byte 3 flags, then 7 bytes a finger: X and Y
  * as signed 12-bit numbers (X grows to the right, Y upward), then size and pressure, then a byte that tells touch from
- * hover (about 25 to 37 touching, 3 to 14 with the finger a few millimetres away, where size and pressure stay as high
+ * hover (about 25 to 37 touching, 3 to 14 with the finger a few millimeters away, where size and pressure stay as high
  * as a touch), then a byte whose bit 0x02 is the remote's own hover flag: set while the finger is near but not touching
  * (in the logs, set on 234 of 254 readings at touch byte 6 to 10 and clear on 122 of 145 at 11 to 15, where a light
  * landing begins; it stays clear through a lift-off's slide, so the lift guard is still needed). The center rests
  * near (-340, -400) and the edge is about 390 units out. A click shows one frame of zero
  * size and pressure: that is skipped, not taken as a lift.
  *
- * Measured on L's remote (the plan's §5.4 and the tuning section): mid-touch the touch byte moves by at most 1 a frame
+ * Measured on one third-generation remote: mid-touch the touch byte moves by at most 1 a frame
  * almost always, and a resting finger's position by 0 to 2 units; as the finger lifts, the touch byte falls by 3 to 13
  * a frame while the reported position slides (median 5.5 units a frame in the last kept frames, against 0 mid-touch).
- * So a falling touch byte freezes the pointer (the lift guard). Replayed on the logged touches (touch_sim and the
- * plan's tuning section): the lift guard took the motion during lift-offs from 116 px to 0; an adaptive filter did no
+ * So a falling touch byte freezes the pointer (the lift guard). In a simulation replaying logged touches,
+ * the lift guard took the motion during lift-offs from 116 px to 0; an adaptive filter did no
  * better than a fixed 40 % share and made swipes less even, so the fixed share is the one kept. It and the dead zone
  * apply only in precision (Play/Pause held): otherwise the computer's snapping steadies the pointer, and the pointer
  * gets each reading as it comes.
@@ -108,7 +108,7 @@ static int64_t freeze_until;
 
 /* A drag: the finger travels "drag" pad units (Manhattan) from where it was when the center click went down, before the
  * click becomes its hold (Return); the keymap then holds the left button and the pointer moves until the click comes up.
- * 0 turns drag off. A click pressing through the glass moves the reading 10 to 25 units (MEASURED 2026-12-03, one click).
+ * 0 turns drag off. A click pressing through the glass moves the reading 10 to 25 units (measured on one click).
  */
 static int drag = 50;
 static bool press_based, drag_asked;
@@ -467,7 +467,7 @@ void touchpad_frame(const uint8_t *data, uint16_t len)
 		return; /* the empty frame a click shows: not a lift */
 	}
 	/* A touch starts with the remote's hover flag clear and the touch byte at "floor", or the touch byte at "soft" for
-	 * "streak" readings in a row, flag or not (below that, a finger hovering a few millimetres away: size and pressure
+	 * "streak" readings in a row, flag or not (below that, a finger hovering a few millimeters away: size and pressure
 	 * stay high, byte 9 drops); it then lasts until the byte falls below keep_contact, so a light touch dipping under
 	 * the hover level mid-move is not taken as a lift and a fresh landing (which costs the settle frames).
 	 */

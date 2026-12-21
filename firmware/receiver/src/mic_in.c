@@ -37,7 +37,7 @@ static atomic_t running;
 static K_SEM_DEFINE(started, 0, 1);
 static struct mic_in_stats stats;
 
-/* Clean-up of the raw signal (MEASURED 2026-12-05 with the benchmark): it wanders slowly (84% of one window's energy
+/* Clean-up of the raw signal, as measured on one board: it wanders slowly (84% of one window's energy
  * below 100 Hz), starts with a thump (a full-scale sample in the first blocks), and is 11 to 14 dB quieter than the
  * remote's at the same distance. So: a 100 Hz second-order high-pass, a gain ("micgain"), and the first blocks after a
  * start dropped.
@@ -47,7 +47,7 @@ static int gain_db = 12;
 static float gain = 3.98f;
 static uint32_t skip;
 static float hp_x1, hp_x2, hp_y1, hp_y2;
-/* Butterworth high-pass, 100 Hz at 16 kHz (RBJ cookbook, Q 0.7071), normalised by a0. */
+/* Butterworth high-pass, 100 Hz at 16 kHz (RBJ cookbook, Q 0.7071), normalized by a0. */
 #define HP_B0 0.97261f
 #define HP_B1 (-1.94523f)
 #define HP_B2 0.97261f

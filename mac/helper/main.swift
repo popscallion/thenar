@@ -169,12 +169,12 @@ func padNotify(_ state: String) {
 }
 
 /// A sound before the remote's 60 s limit, so a long dictation needs no eye on the screen: macOS's Tink once 50 s into a
-/// press, three times fast at 55 s (chosen 2026-12-05), from the current output device (AirPods when they are it).
+/// press, three times fast at 55 s, from the current output device (AirPods when they are it).
 /// The board keeps the dictation going if Siri is pressed again within 2 s of letting go after a long press
 /// (siri_remote.c, "stitch"), so: hear the three, let go, press again, carry on. Canceled by the press's release.
 ///
 /// On time: macOS lets a background program's timers run late by up to about a tenth of their length to save power, and
-/// asyncAfter's 50 s cue fired at 53.3 s (MEASURED 2026-12-05). So a timer with 10 ms of leeway, and the helper
+/// asyncAfter's 50 s cue fired at 53.3 s in a test. So a timer with 10 ms of leeway, and the helper
 /// declares its timing latency-critical (activity, below).
 enum CapCue {
     static let lock = NSLock()

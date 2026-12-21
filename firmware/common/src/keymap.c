@@ -87,7 +87,7 @@ struct state_map {
 #define HELD_TAB(t)          {K_HELD_TAB, t, NONE_ACT, 500, 400, NONE_ACT, 0, 0}
 #define NOTHING              {K_NONE, NONE_ACT, NONE_ACT, 0, 0, NONE_ACT, 0, 0}
 
-/* The Mac's map (the remote-route plan's reconciled table), by button bit; [0] without the layer, [1] with it. */
+/* The Mac's map, by button bit; [0] without the layer, [1] with it. */
 static const struct state_map map[BUTTONS][2] = {
 	/* TV: Mission Control, Raycast or Spotlight; App Exposé, the status line. */
 	[0] = {TAP_HOLD(KEY(M_CTRL, U_UP), KEY(M_GUI, U_SPACE)), TAP_HOLD(KEY(M_CTRL, U_DOWN), STATUS)},

@@ -191,9 +191,9 @@ static void forget_addr(void)
 /* --- Clips. ------------------------------------------------------------------------------------------------------ */
 
 /* Call with the lock held. */
-/* Past the remote's 60 s limit (it stops its audio after 3,000 frames, whatever the host does: MEASURED 2026-12-05,
- * three restart methods), one dictation spans presses: after a press of stitch_min_ms or more, the key stays down
- * stitch_window_ms longer, and a press in that time carries on the same dictation.
+/* Past the remote's 60 s limit (it stops its audio after 3,000 frames, whatever the host does: three ways of
+ * restarting it made no difference), one dictation spans presses: after a press of stitch_min_ms or more, the key
+ * stays down stitch_window_ms longer, and a press in that time carries on the same dictation.
  */
 static uint32_t stitch_min_ms = 50000;
 static uint32_t stitch_window_ms = 2000;

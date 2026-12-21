@@ -34,7 +34,7 @@ LOG_MODULE_REGISTER(remote, LOG_LEVEL_INF);
 #define OPUS_MAX_PACKET 96
 #define DECODER_BYTES   (24 * 1024) /* room for one mono decoder; checked at start */
 /* libopus built with VAR_ARRAYS keeps its working arrays on this stack: it peaked at 9.8 KB over 1,827 frames of the
- * remote's audio (MEASURED 2026-12-05 with "opus"), so 8 KB would overflow; 16 KB leaves room.
+ * remote's audio (the "opus" command shows what is left), so 8 KB would overflow; 16 KB leaves room.
  */
 #define DECODE_STACK    (16 * 1024)
 /* A higher number is a lower priority: below the Bluetooth receive thread (8), the console and the log (9), so a slow
@@ -175,7 +175,7 @@ static void enqueue(uint8_t kind, uint16_t seq, const uint8_t *data, size_t len)
 
 /* Audio still to go out, which the clip key waits for before it comes up. Only while the computer has the microphone
  * open: otherwise nothing takes the audio, and waiting held the key down for the clip key's 3 s limit after every
- * release (MEASURED 2026-12-05, when Raycast had lost its choice of this microphone and kept listening elsewhere).
+ * release (seen when a dictation app had lost its choice of this microphone and kept listening elsewhere).
  */
 static size_t remote_pending(void)
 {
@@ -187,7 +187,7 @@ static size_t remote_pending(void)
 
 /* --- The board's own microphone: the fallback. ------------------------------------------------------------------ */
 
-/* The fallback (L's choice "a", 2026-12-05): when the computer opens the microphone with no remote press under way
+/* The fallback: when the computer opens the microphone with no remote press under way
  * (dictation started from its own keyboard), the board's microphone feeds the USB microphone instead of silence.
  */
 static atomic_t clip_active;

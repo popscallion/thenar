@@ -41,13 +41,13 @@ static int cmd_audio(const struct shell *sh, size_t argc, char **argv)
 SHELL_CMD_REGISTER(audio, NULL, "Show the USB microphone's counters", cmd_audio);
 
 /* Each start-up step's result, for "boot": a step that fails no longer stops the others, so USB and the console come up
- * whatever else failed (2026-12-05: on the first real board, a failure before USB left nothing to read it on).
+ * whatever else failed (a failure before USB would otherwise leave nothing to read it on).
  */
 static int boot_audio = -1, boot_keyboard = -1, boot_usb = -1, boot_bt = -1, boot_remote = -1;
 
 /* A crash restarts the board at once (the remote reconnects in a moment) and leaves its reason in the retained
  * register GPREGRET2, for "boot" to report: Zephyr's default is to halt, which leaves the board listed on USB and dead
- * (2026-12-05). Reasons: 0 CPU exception, 2 stack overflow, 3 oops, 4 panic.
+ * to the computer. Reasons: 0 CPU exception, 2 stack overflow, 3 oops, 4 panic.
  */
 #define FAULT_MARK 0xA0
 static int boot_fault = -1;

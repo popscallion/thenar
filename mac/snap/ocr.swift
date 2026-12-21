@@ -59,7 +59,7 @@ final class Recognizer: @unchecked Sendable {   // its state is touched on the s
             var out = [TextLine]()
             for obs in req.results ?? [] {
                 guard let c = obs.topCandidates(1).first else { continue }
-                let b = obs.boundingBox   // normalised, bottom-left origin
+                let b = obs.boundingBox   // normalized, bottom-left origin
                 let f = CGRect(x: wf.minX + b.minX * wf.width, y: wf.minY + (1 - b.maxY) * wf.height,
                                width: b.width * wf.width, height: b.height * wf.height)
                 // Only what lies in the window's on-screen part (the image holds all of it, off-screen parts too).
